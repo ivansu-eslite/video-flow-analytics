@@ -119,8 +119,8 @@ def test_profile_shapes_pin_the_spatial_dims_and_leave_batch_dynamic(batch):
 
     收窄之前 ultralytics 給的是 `min=(1,3,32,32)／max=(16,3,768,1280)`：下界是一個
     永遠跑不起來的形狀（32×32 不到 300 個 anchor，end2end head 的 `TopK(K=300)` 在
-    建置期就明著警告），上界是 `workspace` 當倍數的副產物。兩個界都在限制 tactic 的
-    選擇範圍，而執行期的高寬只有一種。
+    建置期就明著警告），上界是 `workspace` 當倍數的副產物。兩個界可能（推測）都在限制
+    tactic 的選擇範圍，而執行期的高寬只有一種。
     """
     minimum, opt, maximum = build_engine.profile_shapes(batch)
 
