@@ -1,4 +1,10 @@
-"""mask_heads 的測試：遮蔽計算、整條流程（假偵測器）、權重檢查、ffmpeg 參數、預設值。"""
+"""mask_heads 的測試：遮蔽計算、整條流程（假偵測器）、權重檢查、ffmpeg 參數、預設值。
+
+邊界：畫面是隨機或單色的合成資料、偵測器是假的；CI 沒有 GPU 與 ffmpeg，所以
+`main()` 只測不需要它們的失敗路徑（輸入不存在、輸出等於輸入）。**沒有測試守的**：
+`--start`／`--duration` 對到的格數、ffmpeg 管線中途結束與結束碼、讀不滿要求格數時
+的失敗、`.pt` 權重載入與真實偵測——這幾項靠在開發機實跑驗（見 PR 的 Verification）。
+"""
 
 import mask_heads as mh
 import numpy as np
@@ -186,3 +192,37 @@ def test_parser_defaults():
     a = mh.build_parser().parse_args(["i", "o", "--weights", "w.pt"])
     assert (a.style, a.shape, a.hold, a.encoder) == ("fill", "rect", 3, "hevc_nvenc")
     assert (a.grow, a.conf, a.imgsz) == (0.25, 0.15, 1280)
+
+
+# --- 審查補的案例 -----------------------------------------------------------
+
+def test_expand_boxes_floors_and_ceils_fractional_coordinates():
+    rects = mh.expand_boxes(np.array([[10.6, 20.6, 30.2, 40.2]]), 0.0, 200, 100)
+    assert rects == [(10, 20, 31, 41)]  # 往外取整，不會留下沒遮到的邊緣像素
+
+
+def test_mosaic_small_box_falls_back_to_fill():
+    frame = _frame()
+    mh.apply_mask(frame, [(10, 10, 14, 14)], "mosaic", "rect")  # 4×4，比 6×6 格還小
+    assert _is_gray(frame[10:14, 10:14])
+
+
+def test_negative_grow_rejected_by_parser():
+    with pytest.raises(SystemExit):
+        mh.build_parser().parse_args(["i", "o", "--weights", "w.pt", "--grow", "-1"])
+
+
+def test_main_refuses_output_same_as_input(tmp_path, capsys):
+    src = tmp_path / "a.mkv"
+    src.write_bytes(b"original")
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"x")
+    assert mh.main([str(src), str(src), "--weights", str(weights)]) == 1
+    assert src.read_bytes() == b"original"  # 原片沒被動到
+    assert '"ok": false' in capsys.readouterr().out
+
+
+def test_main_fails_when_input_missing(tmp_path, capsys):
+    code = mh.main([str(tmp_path / "no.mkv"), str(tmp_path / "o.mp4"), "--weights", "w.pt"])
+    assert code == 1
+    assert '"ok": false' in capsys.readouterr().out

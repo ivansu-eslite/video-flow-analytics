@@ -51,7 +51,14 @@ def _non_negative_int(text: str) -> int:
     return value
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _non_negative_float(text: str) -> float:
+    value = float(text)
+    if not value >= 0:  # 也擋 NaN
+        raise argparse.ArgumentTypeError(f"不能是負數：{text}")
+    return value
+
+
+def build_parser()-> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="把影片裡的人頭遮起來")
     p.add_argument("input", type=Path, help="輸入影片")
     p.add_argument("output", type=Path, help="輸出的影片檔案路徑（不是資料夾）")
@@ -61,9 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--hold", type=_non_negative_int, default=3, help="疊前幾格的框；0＝不疊框"
     )
-    p.add_argument("--grow", type=float, default=0.25, help="框往外擴的比例")
+    p.add_argument(
+        "--grow", type=_non_negative_float, default=0.25, help="框往外擴的比例"
+    )
     p.add_argument("--conf", type=float, default=0.15, help="偵測信心門檻")
-    p.add_argument("--imgsz", type=int, default=1280, help="偵測時的輸入寬度")
+    p.add_argument("--imgsz", type=int, default=1280, help="偵測時的輸入尺寸（長邊）")
     p.add_argument("--start", type=float, default=0.0, help="從第幾秒開始")
     p.add_argument("--duration", type=float, default=None, help="處理幾秒；不給就到結尾")
     p.add_argument(
@@ -107,6 +116,10 @@ def apply_mask(
         roi = frame[y1:y2, x1:x2]
         w, h = x2 - x1, y2 - y1
         if style == "fill":
+            new = np.empty_like(roi)
+            new[:] = FILL_COLOR
+        elif w < blocks or h < blocks:
+            # 框比 6×6 格還小時縮放放大幾乎等於原像素，等於沒遮：改填色塊
             new = np.empty_like(roi)
             new[:] = FILL_COLOR
         else:
@@ -192,6 +205,8 @@ def main(argv: list[str] | None = None) -> int:
         return _fail(f"讀不到輸入影片：{args.input}", summary)
     if not args.weights.is_file():
         return _fail(f"權重檔不存在：{args.weights}", summary)
+    if args.output.resolve() == args.input.resolve():
+        return _fail(f"輸出不能和輸入是同一個檔案（會蓋掉原片）：{args.input}", summary)
 
     cap = cv2.VideoCapture(str(args.input))
     if not cap.isOpened():
@@ -239,23 +254,36 @@ def main(argv: list[str] | None = None) -> int:
     )
     t0 = time.perf_counter()
     frames = rects_total = 0
+    error: str | None = None
     try:
         assert ff.stdin is not None
         for out, n_rects in mask_frames(_read_frames(cap, count), detect, args):
             ff.stdin.write(out.tobytes())
             frames += 1
             rects_total += n_rects
-        ff.stdin.close()
     except BrokenPipeError:
-        pass
+        pass  # ffmpeg 自己先結束了，原因看下面的結束碼
+    except Exception as exc:  # 偵測當掉（例如顯示卡記憶體不足）也要收掉 ffmpeg、清掉半截輸出
+        error = f"處理第 {frames + 1} 格時出錯：{type(exc).__name__}: {exc}"
     finally:
         cap.release()
-    code = ff.wait()
+        if ff.stdin and not ff.stdin.closed:
+            try:
+                ff.stdin.close()
+            except BrokenPipeError:
+                pass
+        code = ff.wait()
     summary["frames"] = frames
-    if code != 0:
-        return _fail(f"ffmpeg 結束碼 {code}", summary)
-    if frames == 0:
-        return _fail("沒有讀到任何畫面", summary)
+    if error is None and code != 0:
+        error = f"ffmpeg 結束碼 {code}"
+    if error is None and frames == 0:
+        error = "沒有讀到任何畫面"
+    if error is None and count is not None and frames < count:
+        summary["requested_frames"] = count
+        error = f"只讀到 {frames} 格，要求 {count} 格（影片太短或檔案被截斷）"
+    if error is not None:
+        args.output.unlink(missing_ok=True)  # 半截或不完整的輸出不能留著被當成遮好的片
+        return _fail(error, summary)
 
     elapsed = time.perf_counter() - t0
     per_frame = rects_total / frames
