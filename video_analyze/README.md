@@ -30,7 +30,7 @@
 | --- | --- |
 | `av` | 影片片段讀取與解碼（PyAV，wheel 自帶 FFmpeg）|
 | `opencv-python` | 影格縮放（在解碼出的 nv12 兩個平面上）、色彩轉換與 letterbox 補邊（`services/letterbox.py`）|
-| `ultralytics` | ByteTrack（`services/tracker.py`）與建置／比對工具（`tools/`，不隨 wheel 出貨）。**正式推論路徑上已經沒有它**：引擎載入與 forward 是 `services/trt_runner.py`（ADR-014），前處理與後處理是本套件自己的程式碼（ADR-013）|
+| `ultralytics` | ByteTrack（`services/tracker.py`）與建置／比對／人頭遮蔽工具（`tools/`，不隨 wheel 出貨）。**正式推論路徑上已經沒有它**：引擎載入與 forward 是 `services/trt_runner.py`（ADR-014），前處理與後處理是本套件自己的程式碼（ADR-013）|
 | `torch` / `torchvision` | 前處理的張量運算（在 GPU 上做）、流水的 stream 與 event、pinned 與 device 緩衝，以及建置與比對工具的 Torch FP32 基準（與 `ultralytics` 一併釘住版本） |
 | `tensorrt-cu12` | 正式推論後端，本套件直接呼叫（`deserialize_cuda_engine`／`set_input_shape`／`set_tensor_address`／`execute_async_v3`）。版本帶 **10.8 ～ 10.16**：下緣是 sm120 的 kernel 支援，上緣是 11.0.0 起 strongly-typed 成為預設、移除 `BuilderFlag.FP16`。帶內取已實測的 `10.13.3.9` |
 | `lap` | ByteTrack 的線性指派求解 |
@@ -367,6 +367,61 @@ torch／TensorRT／ultralytics 版本、片段數）→ 背景起 `nvidia-smi dm
 
 本工具只用 stdlib、不 import torch，也不經過 `YOLODetector`；與另外兩支一樣在 `src/`
 之外、不隨 wheel 出貨（ADR-011 的分界）。
+
+## 人頭遮蔽工具（試用）
+
+`tools/mask_heads.py` 把一支店內影片裡的人頭遮起來，輸出新的影片，用來看去識別化的效果。
+這是試用版：遮法還沒定案，漏遮率約 7%，不能當成可以直接上線的去識別化。
+
+```bash
+# 在 repo 根目錄執行；第二個參數是輸出的檔案路徑（不是資料夾）
+uv run --package video_analyze python video_analyze/tools/mask_heads.py \
+    bucket_20260801_small/test_cam007/2026/08/01/060500.800Z.mkv outputs/deid/cam007_0605.mp4 \
+    --weights 20260714-153811_yolo26m_baseline.pt --start 60 --duration 60
+```
+
+跑完印出輸入與遮法、輸出路徑、平均每格遮幾個框與耗時，最後一行是 JSON（`"ok": true` 才算成功）。
+
+**要準備什麼**
+
+- 作業系統：Linux 或 Windows（TensorRT 只有這兩種 x86_64 版本，Mac 裝不起來，所以 Mac 不支援）。
+- 裝好 video_analyze 環境（`uv sync --package video_analyze`，含 torch，約 11 GB）與 `ffmpeg`。
+- head 偵測權重（`.pt`，不進版控）。檔名與 sha256 前 16 碼：
+  `20260714-153811_yolo26m_baseline.pt`、`b14302f4b93af844`；向模型維護者索取。
+  權重的第 0 類不是 `head` 時工具直接中止（`weights/yolo26n.pt` 的第 0 類是 person，拿錯會整支影片都沒遮）。
+- 沒有 NVIDIA 顯示卡時加 `--encoder libx265`（用 CPU 壓縮，慢很多）；偵測在 CPU 上也能跑，但同樣很慢。
+
+**四種遮法**，用參數切換（預設是第一列）：
+
+| 想要 | 加的參數 |
+|---|---|
+| 疊框＋色塊（預設） | 不用加 |
+| 疊框＋馬賽克 | `--style mosaic` |
+| 不疊框＋色塊 | `--hold 0` |
+| 不疊框＋馬賽克 | `--style mosaic --hold 0` |
+| 改成橢圓 | 再加 `--shape ellipse` |
+| 只試一段 | `--start 60 --duration 60`（秒） |
+
+「疊框」是當格加前 3 格（`--hold 3`）的偵測框一起遮，補掉偵測偶爾漏掉的那幾格；
+「不疊框」只遮當格的框。色塊是框內填灰色（128,128,128），馬賽克是框內縮成 6×6 格再放大。
+框一律往外擴 25%（`--grow`）。
+
+**輸出**：H.265、`yuv420p`、`bt709`，**不含聲音**。原片有錄音時，只遮畫面不遮聲音，
+聲音照樣洩漏，所以一律不輸出聲音。偵測用 `.pt` 權重、輸入放大到 1280 寬、信心門檻 0.15，
+比正式分析（640 寬、0.25）漏得少。
+
+**量測結果**（2026-11-30，在 9 路測試片、人頭寬度推估 PPM 125 以上的部分量的）
+
+| | 疊框 | 不疊框 |
+|---|---|---|
+| 推估漏遮 | 6.6% | 8.2% |
+
+遮蔽本身的耗時（4K 畫面）：疊框色塊約 0.35 ms／格，疊框馬賽克約 2.67 ms／格；
+整支工具的耗時主要在偵測與壓縮——cam007 一分鐘（1080p、15 fps、900 格）在 RTX 5090 上
+約 14 秒（nvenc）與 15 秒（libx265），平均每格遮 116 個框。
+
+**已知漏遮的情況**：時間戳記附近、被招牌擋住、暗處背對鏡頭的頭。
+這支工具沒有用追蹤器補漏掉的格。
 
 ## 函式介面
 
