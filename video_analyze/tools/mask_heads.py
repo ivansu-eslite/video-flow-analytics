@@ -58,7 +58,7 @@ def _non_negative_float(text: str) -> float:
     return value
 
 
-def build_parser()-> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="把影片裡的人頭遮起來")
     p.add_argument("input", type=Path, help="輸入影片")
     p.add_argument("output", type=Path, help="輸出的影片檔案路徑（不是資料夾）")
@@ -205,7 +205,9 @@ def main(argv: list[str] | None = None) -> int:
         return _fail(f"讀不到輸入影片：{args.input}", summary)
     if not args.weights.is_file():
         return _fail(f"權重檔不存在：{args.weights}", summary)
-    if args.output.resolve() == args.input.resolve():
+    if args.output.resolve() == args.input.resolve() or (
+        args.output.exists() and args.output.samefile(args.input)  # 含 hardlink
+    ):
         return _fail(f"輸出不能和輸入是同一個檔案（會蓋掉原片）：{args.input}", summary)
 
     cap = cv2.VideoCapture(str(args.input))
@@ -255,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.perf_counter()
     frames = rects_total = 0
     error: str | None = None
+    interrupted: BaseException | None = None
     try:
         assert ff.stdin is not None
         for out, n_rects in mask_frames(_read_frames(cap, count), detect, args):
@@ -263,8 +266,9 @@ def main(argv: list[str] | None = None) -> int:
             rects_total += n_rects
     except BrokenPipeError:
         pass  # ffmpeg 自己先結束了，原因看下面的結束碼
-    except Exception as exc:  # 偵測當掉（例如顯示卡記憶體不足）也要收掉 ffmpeg、清掉半截輸出
+    except BaseException as exc:  # 偵測當掉、Ctrl-C 也要收掉 ffmpeg、清掉半截輸出
         error = f"處理第 {frames + 1} 格時出錯：{type(exc).__name__}: {exc}"
+        interrupted = exc if not isinstance(exc, Exception) else None
     finally:
         cap.release()
         if ff.stdin and not ff.stdin.closed:
@@ -282,8 +286,14 @@ def main(argv: list[str] | None = None) -> int:
         summary["requested_frames"] = count
         error = f"只讀到 {frames} 格，要求 {count} 格（影片太短或檔案被截斷）"
     if error is not None:
-        args.output.unlink(missing_ok=True)  # 半截或不完整的輸出不能留著被當成遮好的片
-        return _fail(error, summary)
+        try:
+            args.output.unlink(missing_ok=True)  # 半截或不完整的輸出不能留著被當成遮好的片
+        except OSError as exc:
+            error += f"（輸出檔 {args.output} 沒刪掉：{exc}，請不要使用它）"
+        code = _fail(error, summary)
+        if interrupted is not None:
+            raise interrupted  # Ctrl-C 照常中止程式
+        return code
 
     elapsed = time.perf_counter() - t0
     per_frame = rects_total / frames

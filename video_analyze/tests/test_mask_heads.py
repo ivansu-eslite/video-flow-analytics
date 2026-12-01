@@ -226,3 +226,14 @@ def test_main_fails_when_input_missing(tmp_path, capsys):
     code = mh.main([str(tmp_path / "no.mkv"), str(tmp_path / "o.mp4"), "--weights", "w.pt"])
     assert code == 1
     assert '"ok": false' in capsys.readouterr().out
+
+
+def test_main_refuses_output_hardlinked_to_input(tmp_path):
+    src = tmp_path / "a.mkv"
+    src.write_bytes(b"original")
+    link = tmp_path / "b.mp4"
+    link.hardlink_to(src)
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"x")
+    assert mh.main([str(src), str(link), "--weights", str(weights)]) == 1
+    assert src.read_bytes() == b"original"
