@@ -293,9 +293,9 @@ def build_serialized_engine(onnx_path: Path, batch: int) -> bytes:
 
     - **不設 `set_memory_pool_limit`。** ultralytics 的 `workspace` 預設 `None` →
       `workspace_bytes = 0` → 整段略過，TensorRT 的預設上限就是整張卡可用的記憶體。
-      這不是疏漏而是收益的來源：workspace 上限同時是 **tactic 的篩選條件**，設一個
-      保守常數會排除吃 workspace 的 tactic，而「解鎖 tactic」正是收窄 profile 量到
-      增益的機制。相位 1 在 T4 上量的那批也是不設上限建的，設了就不是被量到的東西。
+      這不是疏漏：workspace 上限同時是 **tactic 的篩選條件**，設一個保守常數可能排除
+      吃 workspace 的 tactic（「收窄後變快是因為解鎖 tactic」只是推測，沒有逐層比對
+      驗證）。相位 1 在 T4 上量的那批也是不設上限建的，設了就不是被量到的東西。
     - **`profiling_verbosity` 取 `DETAILED`**（ultralytics 在 FP16 路徑上不動它，預設
       是 `LAYER_NAMES_ONLY`）。與相位 1 的量測組態一致，並讓日後的逐層 profiling 拿得
       到層名以外的資訊；代價是引擎檔略大，不影響 tactic 選擇。

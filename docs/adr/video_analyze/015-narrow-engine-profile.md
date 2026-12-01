@@ -46,9 +46,13 @@ ONNX 中繼檔仍由 ultralytics 匯出（`format="onnx"`、`half=False`、`dyna
 
 **不設 `set_memory_pool_limit`。** 這與 ultralytics 現況一致（`workspace` 預設 `None` →
 整段略過，TensorRT 的預設上限是整張卡可用記憶體），而且是刻意的：workspace 上限同時是
-**tactic 的篩選條件**，設一個保守常數會排除吃 workspace 的 tactic，而「解鎖 tactic」正是
-收窄 profile 量到增益的機制。T4 是 16 GB、5090 是 32 GB，預設值本來就不同——這也是倍數
-必須在 T4 重量一次的理由之一。
+**tactic（TensorRT 為每一層挑的運算方式）的篩選條件**，設一個保守常數可能排除吃
+workspace 的 tactic。收窄之後變快的原因，一個合理的**推測**是更多 tactic 變得可選，但這
+沒有驗證：沒有收窄前後引擎的逐層 tactic 比對，而 T4 上同設定重建一次就會換掉 95／227 層
+的 tactic、只跑前向計算時兩次只差 0.04%，所以「tactic 變多」與「建置抽樣的噪音」目前分不
+開。不設上限的理由是與被量到增益的那批引擎維持同一組設定（設了就不是被量到的東西），
+不是已知它會改善 tactic。T4 是 16 GB、5090 是 32 GB，預設值本來就不同——這也是倍數必須
+在 T4 重量一次的理由之一。
 
 `profiling_verbosity` 取 `DETAILED`（ultralytics 在 FP16 路徑上不動它，預設是
 `LAYER_NAMES_ONLY`）：與相位 1 量測的那批引擎同一組設定，並讓日後的逐層 profiling 拿得到
@@ -142,9 +146,9 @@ ultralytics predictor 的 **warmup 不走 letterbox**，直接用 `args.imgsz`
 ## 被否決的替代方案
 
 - **傳 `workspace` 把 max 界壓下來**：倍數下限是 2，改不出 1.0；而且那個參數同時是記憶體
-  上限，會篩掉 tactic——正好抵銷收益來源。
+  上限，可能篩掉 tactic（推測，見 Decision 1），而收窄量到的增益是在不設上限下得到的。
 - **只收窄 max、留著 `min=(1,3,32,32)`**：下界是那個 `TopK(K=300)` 警告的來源，留著等於
-  留一個永遠跑不起來的形狀在限制 tactic 的選擇範圍。
+  留一個永遠跑不起來的形狀，可能（推測）限制 tactic 的選擇範圍。
 - **把 profile 三個界寫進 `vfa` 檔頭、schema 進位到 3**（取代 Decision 4）：檔頭是可以被
   改寫的宣告，而 `get_tensor_profile_shape` 讀的是引擎自己說的。既然兩者都會擋下既有
   引擎、代價相同，取後者。
