@@ -22,8 +22,15 @@ jobs:
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
         with:
           enable-cache: true
-      - run: uv run --locked --only-group docs-contract pytest tests/
-      - run: uv run --locked --only-group docs-contract ruff check tests/
+      - run: uv run --locked --only-group docs-contract pytest tests/ --junitxml="$RUNNER_TEMP/junit/docs-contract.xml"
+      - if: ${{ !cancelled() }}   # 測試紅了也要交名單
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: junit-docs-contract
+          path: ${{ runner.temp }}/junit/
+          overwrite: true   # 只重跑這一關時，上一次交的同名附件還在
+          retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
+      - run: uv run --locked --only-group docs-contract ruff check tests/ .github/scripts/
 
   # 四包中的三個 CPU-only 成員 + 三個共用 lib：pytest/ruff 一律用 --directory（切 cwd）
   # 而非 --package，避免從 repo 根遞迴收集撞名（四包都有 tests/test_config.py 等同名檔）。
@@ -47,7 +54,18 @@ jobs:
         with:
           enable-cache: true
       - run: uv run --locked --directory ${{ matrix.pkg }} ruff check .
-      - run: uv run --locked --directory ${{ matrix.pkg }} pytest
+      - id: group   # 附件名不能有斜線：libs/vfa_config → libs-vfa_config
+        env:
+          PKG: ${{ matrix.pkg }}
+        run: echo "name=${PKG//\//-}" >> "$GITHUB_OUTPUT"
+      - run: uv run --locked --directory ${{ matrix.pkg }} pytest --junitxml="$RUNNER_TEMP/junit/${{ steps.group.outputs.name }}.xml"
+      - if: ${{ !cancelled() }}   # 測試紅了也要交名單
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: junit-${{ steps.group.outputs.name }}
+          path: ${{ runner.temp }}/junit/
+          overwrite: true   # 只重跑這一關時，上一次交的同名附件還在
+          retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
 
   # video_analyze 獨立成一個 job：唯一含 torch/torchvision/ultralytics/tensorrt-cu12
   # 的成員，依賴子樹遠比其餘三包重，拆開才不會拖慢 matrix 裡的輕量套件、也讓快取
@@ -62,7 +80,77 @@ jobs:
         with:
           enable-cache: true
       - run: uv run --locked --directory video_analyze ruff check .
-      - run: uv run --locked --directory video_analyze pytest
+      - run: uv run --locked --directory video_analyze pytest --junitxml="$RUNNER_TEMP/junit/video_analyze.xml"
+      - if: ${{ !cancelled() }}   # 測試紅了也要交名單
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: junit-video_analyze
+          path: ${{ runner.temp }}/junit/
+          overwrite: true   # 只重跑這一關時，上一次交的同名附件還在
+          retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
+
+  # 上面每一關都把測試名單交出來；這一關在 PR 上拿它跟這一輪合上去的那顆 main 比，
+  # 少了測試或有測試改成跳過就紅，main 上則把名單存起來給之後的 PR 比。規則與放行
+  # 標籤寫在 .github/scripts/test_inventory.py。
+  # 這一關不執行 PR 裡的測試或腳本：比對程式取自 main，junit 報告只當資料讀，所以 PR
+  # 沒辦法順手把比對改鬆；代價是改它的命令列參數要分兩個 PR，先合程式、再改本檔。但下面這些步驟寫在本檔，PR 改本檔就改得到，這點靠審查。
+  test-inventory:
+    name: 測試一支不能少
+    needs: [docs-contract, lint-test, video-analyze]
+    if: ${{ !cancelled() }}   # 有一關紅了也照比，一輪看到全部問題
+    runs-on: ubuntu-latest
+    timeout-minutes: 30   # main 那輪還在跑時最多等 20 分
+    permissions:
+      contents: read        # checkout
+      actions: read         # 找 main 那輪、下載它的名單
+      pull-requests: read   # 讀 PR 現在的標籤
+    defaults:
+      run:
+        shell: bash   # 寫明才有 pipefail
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2   # PR 上 checkout 的是合併 commit，HEAD^1 就是合上去的那顆 main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: junit-*
+          path: ${{ runner.temp }}/junit
+          merge-multiple: true
+      - name: 取比對程式
+        id: script
+        env:
+          SCRIPT: .github/scripts/test_inventory.py
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git cat-file -e "HEAD^1:$SCRIPT"; then
+            git show "HEAD^1:$SCRIPT" > "$RUNNER_TEMP/test_inventory.py"
+          else
+            cp "$SCRIPT" "$RUNNER_TEMP/test_inventory.py"
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+              echo "note=main 上還沒有比對程式，這次用的是 PR 自己那一份。" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - name: 整理這一輪的名單
+        run: |
+          python3 -I "$RUNNER_TEMP/test_inventory.py" build --junit-dir "$RUNNER_TEMP/junit" \
+            --sha "$GITHUB_SHA" --out "$RUNNER_TEMP/inventory.json"
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: test-inventory
+          path: ${{ runner.temp }}/inventory.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90   # 這個 repo 的上限；main 常隔幾週才合一次
+      - if: github.event_name == 'pull_request'
+        name: 跟 main 的名單比
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          NOTE: ${{ steps.script.outputs.note }}
+        run: |
+          python3 -I "$RUNNER_TEMP/test_inventory.py" compare --current "$RUNNER_TEMP/inventory.json" \
+            --base-sha "$(git rev-parse HEAD^1)" --repo "$GITHUB_REPOSITORY" --pr "$PR" \
+            --summary "$GITHUB_STEP_SUMMARY" --note "$NOTE"
 
   # 規則集只勾這一關。if: always() 不能拿掉：前面有一關紅時這關會被跳過，
   # 而 GitHub 把跳過的必過檢查當成通過。needs 要等於上面全部的 job，由
@@ -70,7 +158,7 @@ jobs:
   # job 若會被 if: 合法跳過，要在下面的 jq 放行那一關並寫理由，不然總結果會紅。
   ci-gate:
     name: CI 總結果
-    needs: [docs-contract, lint-test, video-analyze]
+    needs: [docs-contract, lint-test, video-analyze, test-inventory]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5   # 只跑一個 jq；上限是怕 runner 卡住時佔著必過檢查
