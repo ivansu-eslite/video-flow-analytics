@@ -46,7 +46,7 @@ RETRY_SECONDS = 10
 POLL_SECONDS = 30
 WAIT_SECONDS = 20 * 60
 
-HTTP_STATUS_RE = re.compile(r"\(HTTP (\d{3})\)")
+HTTP_STATUS_RE = re.compile(r"\bHTTP (\d{3})\b")
 
 
 # ---------------------------------------------------------------- 整理名單
@@ -272,6 +272,12 @@ def _details(result: Comparison) -> list[str]:
     return lines
 
 
+def _groups_without_baseline(result: Comparison) -> str:
+    """基準沒有的組：新套件，或 main 那輪那一關沒跑到 pytest。後者刪了測試也看不出來。"""
+    names = "、".join(g.name for g in result.groups if g.before is None)
+    return f"基準沒有 {names} 這組，這組少了測試的話這次抓不到" if names else ""
+
+
 def _headline(result: Comparison, current: dict, baseline_sha: str) -> str:
     return (
         f"比了 {len(result.groups)} 組、{count_tests(current)} 支，少了 {result.missing}、"
@@ -293,6 +299,8 @@ def judge(baseline: dict, current: dict, labels: Callable[[], set[str]]) -> tupl
         *_table(result),
         *_details(result),
     ]
+    if unguarded := _groups_without_baseline(result):
+        lines += ["", f"注意：{unguarded}。"]
     if allowed:
         lines += ["", f"PR 有 `{ALLOW_LABEL}` 標籤，所以不擋；上面列的要由審查確認是刻意的。"]
     elif not passed:
@@ -337,6 +345,8 @@ def run_compare(args: argparse.Namespace, github: GitHub) -> int:
     try:
         baseline = github.baseline(args.base_sha)
         passed, summary = judge(baseline, current, lambda: github.labels(args.pr))
+        if unguarded := _groups_without_baseline(compare(baseline, current)):
+            print(f"::warning title={CHECK_NAME}::{unguarded}")
     except NoBaseline as error:
         print(f"::warning title={CHECK_NAME}::沒有基準可比，這次不擋：{error}")
         passed, summary = True, no_baseline_summary(current, args.base_sha, str(error))

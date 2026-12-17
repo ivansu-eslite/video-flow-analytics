@@ -102,6 +102,18 @@ def test_group_without_report_counts_as_all_missing():
     assert "zone 整組 3 支" in summary
 
 
+def test_group_missing_from_baseline_is_called_out(tmp_path, capsys):
+    """main 那輪某一關沒跑到 pytest 時，那組沒得比；要看得出來，不能安靜地綠。"""
+    routes = _routes(zip=_zip(_inventory(BASE_SHA, line={"t::x": "run"})))
+    _, summary = _compare(tmp_path, FakeGitHub(routes), {"t::a": "run"})
+    assert "基準沒有 zone 這組" in summary
+    assert "::warning" in capsys.readouterr().out
+    (tmp_path / "summary.md").unlink()  # 摘要是附加寫入，清掉上一次的
+    _, summary = _compare(tmp_path, FakeGitHub(_routes()), BASE)
+    assert "基準沒有" not in summary
+    assert "::warning" not in capsys.readouterr().out
+
+
 def test_unknown_schema_is_an_error():
     with pytest.raises(ValueError):
         inv.compare(_inventory(BASE_SHA) | {"schema": 99}, _inventory(PR_SHA))
@@ -327,6 +339,7 @@ GH_ERRORS = {
     "gh: Not Found (HTTP 404)": "not-found",
     "gh: Resource not accessible by integration (HTTP 403)": "fatal",
     "gh: Server Error (HTTP 502)": "retry",
+    "gh: HTTP 401 (https://api.github.com/x)": "fatal",
     "error connecting to api.github.com": "retry",
 }
 
@@ -378,6 +391,17 @@ def test_every_pytest_job_hands_in_its_report():
         assert upload["name"].startswith(prefix), job_id
         assert all(f'--junitxml="$RUNNER_TEMP/junit/{group}.xml"' in run for run in runs), job_id
         assert job_id in jobs["test-inventory"]["needs"], job_id
+
+
+def test_ci_takes_the_script_from_main_and_runs_after_failures():
+    """這幾處改掉時 CI 照樣綠，只是不再守：改用 PR 自己的比對程式、有一關紅就跳過、權限不夠。"""
+    job = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test-inventory"]
+    assert "!cancelled()" in job["if"]
+    assert job["permissions"] == {"contents": "read", "actions": "read", "pull-requests": "read"}
+    (pick,) = [s["run"] for s in job["steps"] if s.get("id") == "script"]
+    assert 'git show "HEAD^1:$SCRIPT"' in pick
+    (checkout,) = [s["with"] for s in job["steps"] if "checkout@" in s.get("uses", "")]
+    assert checkout["fetch-depth"] == 2, "深度 1 拿不到 HEAD^1"
 
 
 def test_claude_md_names_the_allow_label():

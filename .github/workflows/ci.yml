@@ -28,6 +28,7 @@ jobs:
         with:
           name: junit-docs-contract
           path: ${{ runner.temp }}/junit/
+          overwrite: true   # 只重跑這一關時，上一次交的同名附件還在
           retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
       - run: uv run --locked --only-group docs-contract ruff check tests/ .github/scripts/
 
@@ -63,6 +64,7 @@ jobs:
         with:
           name: junit-${{ steps.group.outputs.name }}
           path: ${{ runner.temp }}/junit/
+          overwrite: true   # 只重跑這一關時，上一次交的同名附件還在
           retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
 
   # video_analyze 獨立成一個 job：唯一含 torch/torchvision/ultralytics/tensorrt-cu12
@@ -84,13 +86,14 @@ jobs:
         with:
           name: junit-video_analyze
           path: ${{ runner.temp }}/junit/
+          overwrite: true   # 只重跑這一關時，上一次交的同名附件還在
           retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
 
   # 上面每一關都把測試名單交出來；這一關在 PR 上拿它跟這一輪合上去的那顆 main 比，
   # 少了測試或有測試改成跳過就紅，main 上則把名單存起來給之後的 PR 比。規則與放行
   # 標籤寫在 .github/scripts/test_inventory.py。
   # 這一關不執行 PR 裡的測試或腳本：比對程式取自 main，junit 報告只當資料讀，所以 PR
-  # 沒辦法順手把比對改鬆。但下面這些步驟寫在本檔，PR 改本檔就改得到，這點靠審查。
+  # 沒辦法順手把比對改鬆；代價是改它的命令列參數要分兩個 PR，先合程式、再改本檔。但下面這些步驟寫在本檔，PR 改本檔就改得到，這點靠審查。
   test-inventory:
     name: 測試一支不能少
     needs: [docs-contract, lint-test, video-analyze]
@@ -136,6 +139,7 @@ jobs:
           name: test-inventory
           path: ${{ runner.temp }}/inventory.json
           if-no-files-found: error
+          overwrite: true
           retention-days: 90   # 這個 repo 的上限；main 常隔幾週才合一次
       - if: github.event_name == 'pull_request'
         name: 跟 main 的名單比
