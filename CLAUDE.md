@@ -53,8 +53,8 @@ uv run --directory libs/vfa_observability ruff check .
 uv run --directory libs/vfa_config pytest          # （1 支）
 uv run --directory libs/vfa_config ruff check .
 
-uv run --only-group docs-contract pytest tests/    # 根層測試（文件契約、CI 釘版）
-uv run --only-group docs-contract ruff check tests/
+uv run --only-group docs-contract pytest tests/    # 根層測試（文件契約、CI 釘版、測試名單比對）
+uv run --only-group docs-contract ruff check tests/ .github/scripts/
 ```
 
 **torch 隔離**：workspace 為單一 `.venv`，但 `uv sync --package <pkg>` 只裝該包依賴子樹
@@ -73,6 +73,11 @@ torch 的完整環境。部署時各容器以 `uv sync --package <pkg>` 維持 C
 由 `tests/test_ci_pins.py` 把關。**不要改用在根 `pyproject.toml` 填
 `testpaths` 的寫法**——那會讓 `uv run --package <pkg> pytest` 的撞名保護消失，變成靜默
 只跑文件測試、一支套件測試都沒跑卻回報通過。
+
+CI 的「測試一支不能少」那關會拿 PR 這一輪的測試名單，跟合上去的那顆 main 比
+（[.github/scripts/test_inventory.py](.github/scripts/test_inventory.py)）：刪測試、改測試名稱、
+把測試改成跳過、新加一支在 CI 上會跳過的測試，都會紅。確定要這樣改時，在 PR 加
+`allow-test-removal` 標籤，再按那一輪的「Re-run failed jobs」。
 
 **執行 cwd 約束**：`bucket_dir` 與 `OUTPUT_ROOT = Path("outputs")` 是**cwd 相對路徑**，
 與各套件 `config.toml` 的檔案定位（四包 DDD 重構後皆用 `find_project_root` 往上找
