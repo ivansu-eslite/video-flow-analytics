@@ -71,9 +71,12 @@ def run(folder: str, args: list[str], junit: Path) -> dict[str, str]:
 
 def state_after_rerun(name: str, states: dict[str, str]) -> str:
     """點名重跑的這一個現在算什麼。這次沒看到它就算紅，「沒跑到」不能變成「過了」。"""
+    folder, _, rest = name.partition(" ")
+    # 那個資料夾這次沒跑完：點名的這支就算先過了，也不能算過
+    if f"{folder} {UNFINISHED}" in states:
+        return "red"
     if name in states:
         return states[name]
-    folder, _, rest = name.partition(" ")
     same_folder = [state for other, state in states.items() if other.startswith(f"{folder} ")]
     # 「沒有跑完」與讀不進來的測試檔（pytest 給的名字以 :: 開頭），修好後名字不會再出現：
     # 整個資料夾這次都沒紅才算過
