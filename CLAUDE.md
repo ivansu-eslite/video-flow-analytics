@@ -55,6 +55,8 @@ uv run --directory libs/vfa_config ruff check .
 
 uv run --only-group docs-contract pytest tests/    # 根層測試（文件契約、CI 釘版、測試名單比對）
 uv run --only-group docs-contract ruff check tests/ .github/scripts/
+
+.github/scripts/run_all_tests.py                   # 上面的測試一次全跑完；不用顯卡，要顯卡的會跳過
 ```
 
 **torch 隔離**：workspace 為單一 `.venv`，但 `uv sync --package <pkg>` 只裝該包依賴子樹
