@@ -173,7 +173,7 @@ camera_ids = []            # 空 = camera_registry.yaml 內全部攝影機
 | | `date` | — | 分析日期 |
 | | `camera_ids` | `[]` | 要分析的攝影機；空清單 = 全部 |
 
-`[input]` 由共用 lib `vfa_config` 提供、四包同一份定義，故本包也接受 `bucket_minutes`
+`[input]` 由共用 lib `vfa_config` 提供、五包同一份定義，故本包也接受 `bucket_minutes`
 （只有 `zone_mapping`／`line_counting`／`flow_report` 會讀）。為何不能各包裁剪見
 [ADR-008](../docs/adr/shared/008-config-section-namespace.md)。
 
@@ -655,6 +655,6 @@ uv run --directory video_analyze pytest         # 執行測試
 ```
 
 此處用 `--directory`（切換 cwd 進 `video_analyze/`）而非執行分析時的 `--package`：
-`--package` 不會改變 cwd，pytest 會從 repo 根遞迴收集到全部套件的 `tests/`，因四包皆有
+`--package` 不會改變 cwd，pytest 會從 repo 根遞迴收集到全部套件的 `tests/`，因五包皆有
 同名測試檔（如 `test_config.py`）而撞名衝突報錯；`--directory` 才會讓 pytest 只解析
 本套件自己的 `tests/`。

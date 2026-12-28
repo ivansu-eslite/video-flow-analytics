@@ -3,6 +3,7 @@
 PyAV 與 OpenCV 執行時會放開 GIL，三段因此真的能同時跑。
 """
 
+import signal
 import threading
 import time
 from collections import deque
@@ -158,6 +159,11 @@ def _transcode(
     return written, pipeline.busy_seconds
 
 
+def _identity(*paths: Path) -> list[tuple[int, int, int]]:
+    """這幾個檔此刻是哪一份；檔案被換掉或改寫就會不同。"""
+    return [(s.st_ino, s.st_size, s.st_mtime_ns) for s in (p.stat() for p in paths)]
+
+
 def mask_segment(job: SegmentJob) -> int:
     """遮好一支影片；資料對不上就不留下任何輸出。
 
@@ -165,12 +171,13 @@ def mask_segment(job: SegmentJob) -> int:
         寫出的格數。
 
     Raises:
-        ValueError: 人頭框沒有這支影片、格數或尺寸不符。
+        ValueError: 人頭框沒有這支影片、格數或尺寸不符，或途中有人換掉人頭框或原片。
     """
     # 每顆頭只有幾萬個像素，OpenCV 自己再開執行緒只會互搶
     cv2.setNumThreads(1)
     started = time.perf_counter()
     try:
+        inputs = _identity(job.head_boxes, job.source)
         heads = load_segment_heads(job.head_boxes, job.camera_id, job.source.name)
         source = SourceVideo(job.source, job.device)
         try:
@@ -195,6 +202,10 @@ def mask_segment(job: SegmentJob) -> int:
             raise ValueError(
                 f"影片有 {written} 格、人頭框有 {len(heads.per_frame)} 格，對不上。"
             )
+        # 輸出的修改時間是做完的時刻，會比途中換上的新人頭框還新；不在這裡擋，下次執行會
+        # 把這支用舊框遮的影片當成已經做好
+        if _identity(job.head_boxes, job.source) != inputs:
+            raise ValueError("遮蔽途中人頭框或原片被換掉了，請重跑一次。")
         job.tmp.replace(job.output)
     except BaseException:
         job.tmp.unlink(missing_ok=True)
@@ -215,6 +226,8 @@ def mask_segment(job: SegmentJob) -> int:
 
 def run_segment_job(job: SegmentJob) -> None:
     """子進程的進入點：失敗時記下原因，以非 0 的結束碼告訴主進程。"""
+    # polars 載入時會換掉 Ctrl+C 的處理方式，等執行緒時就不會被叫醒；換回 Python 的
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     try:
         mask_segment(job)
     except Exception as exc:

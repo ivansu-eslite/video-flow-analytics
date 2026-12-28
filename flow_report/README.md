@@ -67,7 +67,7 @@ bucket_minutes, output_root=OUTPUT_ROOT) -> Path`（在 `services/report.py`）�
 與 `services/stats.py` 的 `select` 順序無關；資料側少了定義中的欄位會在寫檔階段直接拋錯，
 不會把值靜默填進錯的表頭底下。
 
-下列三者由四包共用的 lib 提供，以 workspace 成員引用，不在本包內：`camera_registry.yaml`
+下列三者由五包共用的 lib 提供，以 workspace 成員引用，不在本包內：`camera_registry.yaml`
 的模型與 zone／line 驗證（[libs/vfa_registry](../libs/vfa_registry)）、單行 JSON 的
 `StructuredLogger`（[libs/vfa_observability](../libs/vfa_observability)）、`[input]` 設定
 區塊與 `config.toml` 定位（[libs/vfa_config](../libs/vfa_config)）。
@@ -159,7 +159,7 @@ on_duplicate_date = "append"  # "overwrite" / "append" / "error"
 （該包的 `bucket_minutes` 同樣移到了 `[input]`），會由該包的搬家提示擋下，本階段不必再
 警告一份。三包現在共用單一環境變數 `INPUT__BUCKET_MINUTES`。
 
-`[input]` 由共用 lib `vfa_config` 提供、四包同一份定義，故本階段也接受 `camera_ids`
+`[input]` 由共用 lib `vfa_config` 提供、五包同一份定義，故本階段也接受 `camera_ids`
 （只有 `video_analyze` 會讀）。為何不能各包裁剪見
 [ADR-008](../docs/adr/shared/008-config-section-namespace.md)。
 

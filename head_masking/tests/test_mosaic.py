@@ -89,10 +89,33 @@ def test_box_grows_by_a_quarter_around_its_centre():
     # 40 → 50：兩側各 5，75 往外對齊到 74、125 到 126
 
 
-def test_box_is_clipped_to_the_picture():
-    assert expand_box(np.array([0, 0, 16, 16]), W, H) == Rect(0, 0, 18, 18)
-    assert expand_box(np.array([184, 104, 200, 120]), W, H) == Rect(182, 102, 200, 120)
+def test_a_head_cut_by_the_edge_keeps_its_centre():
+    """頭被左緣切掉一半：最靠邊那一欄要跟中間一樣遮得高，不能因為裁切而縮小。"""
+    image = _image()
+    before = image.copy()
+    rect = expand_box(np.array([0, 30, 40, 90]), W, H)
+    assert rect == Rect(-6, 22, 46, 98)
+
+    mosaic_ellipse(split_planes(image, "nv12"), rect)
+
+    inside = _ellipse(W, H, rect)
+    changed = image[:H] != before[:H]
+    assert not changed[~inside].any()
+    assert changed[inside].mean() > 0.9
     assert expand_box(np.array([200, 50, 200, 60]), W, H) is None
+
+
+@pytest.mark.parametrize("box", [(150, 80, 200, 120), (0, 0, 200, 120), (-9, -9, 5, 5)])
+def test_boxes_over_any_edge_are_masked(box):
+    image = _image()
+    before = image.copy()
+    rect = expand_box(np.array(box), W, H)
+
+    mosaic_ellipse(split_planes(image, "yuv420p"), rect)
+
+    inside = _ellipse(W, H, rect)
+    assert not (image[:H] != before[:H])[~inside].any()
+    assert (image[:H] != before[:H])[inside].mean() > 0.9
 
 
 def test_a_tiny_head_is_filled_with_gray():
@@ -106,6 +129,16 @@ def test_a_tiny_head_is_filled_with_gray():
 
     assert (planes.luma[51:53, 101:103] == 128).all()
     assert (planes.chroma[0][25:27, 50:52] == 128).all()
+
+
+def test_a_six_pixel_head_is_filled_with_gray():
+    """剛好 6×6 時一格就是一個像素，切了等於沒切。"""
+    image = _image()
+    planes = split_planes(image, "nv12")
+
+    mosaic_ellipse(planes, expand_box(np.array([100, 60, 103, 63]), W, H))
+
+    assert (planes.luma[60:62, 100:102] == 128).all()
 
 
 def test_every_box_in_the_history_is_masked():

@@ -72,6 +72,9 @@ def load_segment_heads(path: Path, camera_id: str, segment: str) -> SegmentHeads
     if len(sizes) != 1:
         raise ValueError(f"{camera_id}/{segment} 的人頭框有不只一種畫面尺寸：{sizes}。")
     boxes = rows.select("x1", "y1", "x2", "y2").cast(pl.Float32).to_numpy()
+    absent = np.isnan(boxes)
+    if (absent.any(axis=1) != absent.all(axis=1)).any():
+        raise ValueError(f"{camera_id}/{segment} 有人頭框只記了部分座標，不知道頭在哪裡。")
     per_frame = [
         # null 讀成 NaN，是「這一格沒有人頭」的那一列
         frame[~np.isnan(frame).any(axis=1)]

@@ -44,7 +44,7 @@ paths:
 **共用 lib 存在的理由**：抽出前，`load_registry_from_path` 的 yaml 型別防呆補丁三包各自
 維護、版本各自漂移——flow_report 先補（PR #45），zone_mapping 隔一個工作單元才補
 （issue #46），video_analyze 直到抽 lib 前**從未補上**，空檔或純註解的 registry 在該包
-會以沒有檔名線索的 `TypeError` 崩潰。改為單一 lib 後同一份實作四包共用，不再需要人工
+會以沒有檔名線索的 `TypeError` 崩潰。改為單一 lib 後同一份實作五包共用，不再需要人工
 同步；`line_counting` 直接用這份 lib，沒有再各自複製一份。
 
 `camera_registry.yaml` 本身**只有一份**（放在 `bucket_dir`，執行時參數傳入，不進版控），

@@ -31,6 +31,7 @@ _ENCODER_OPTIONS = {
 # 輸出先寫成 `.tmp`，容器格式不能靠檔名猜
 _CONTAINER_FORMAT = {"mkv": "matroska"}
 _BT709 = 1
+_PROBE_TIMEOUT_SECONDS = 120
 _LIMITED_RANGE = 1
 
 
@@ -160,7 +161,11 @@ def gpu_works(path: Path) -> bool:
     """在另一個進程試，主進程才不會整天佔著一塊顯示卡記憶體。"""
     process = mp.get_context("spawn").Process(target=_probe_gpu, args=(path,), daemon=True)
     process.start()
-    process.join()
+    process.join(_PROBE_TIMEOUT_SECONDS)
+    if process.is_alive():
+        logger.warning("試用顯示卡逾時", seconds=_PROBE_TIMEOUT_SECONDS)
+        process.kill()
+        process.join()
     return process.exitcode == 0
 
 
@@ -172,7 +177,8 @@ def _readable(path: Path) -> bool:
             return next(source.frames(), None) is not None
         finally:
             source.close()
-    except (av.FFmpegError, RuntimeError, ValueError):
+    except (av.FFmpegError, RuntimeError, ValueError) as exc:
+        logger.warning("影片讀不出來", path=str(path), error=f"{type(exc).__name__}: {exc}")
         return False
 
 
@@ -195,7 +201,11 @@ def choose_device(
     if setting == "cpu":
         return "cpu"
     sample = next((path for path in samples if _readable(path)), None)
-    if sample is not None and probe(sample):
+    if sample is None:
+        # 問題在影片、不在顯示卡；照設定往下走，每一支各自回報失敗
+        logger.error("沒有任何一支影片讀得出來，無法試用顯示卡")
+        return "gpu" if setting == "gpu" else "cpu"
+    if probe(sample):
         return "gpu"
     if setting == "gpu":
         raise RuntimeError(

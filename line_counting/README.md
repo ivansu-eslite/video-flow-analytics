@@ -43,7 +43,7 @@ output_root=OUTPUT_ROOT) -> Path`（在 `services/line_map.py`），CLI 進入�
 | `services/stats.py` | 計數線跨越判定與進出人數聚合等純函式 |
 
 `camera_registry.yaml` 的模型與計數線驗證（`vfa_registry` 的 `Line`／
-`parse_and_validate_lines`）、單行 JSON 的 `StructuredLogger`（`vfa_observability`）由四包
+`parse_and_validate_lines`）、單行 JSON 的 `StructuredLogger`（`vfa_observability`）由五包
 共用的 lib 提供，為 uv workspace 成員，不在本包內：
 [libs/vfa_registry](../libs/vfa_registry)、[libs/vfa_observability](../libs/vfa_observability)、
 [libs/vfa_config](../libs/vfa_config)（`[input]` 設定區塊與 `config.toml` 定位）。
@@ -184,7 +184,7 @@ crossing_band_px_1080p = 25  # 跨越去抖的線段區域寬度（1080p 基準�
 | | `bucket_minutes` | `60` | 事件統計時間粒度（分鐘），`>= 1`；與 `zone_mapping`／`flow_report` 的同名欄位是同一個口徑，三包要填一致的值 |
 | `[line]` | `crossing_band_px_1080p` | `25` | 跨越去抖的線段區域寬度，以 1080p（寬 1920）為基準的像素值，`>= 0`；逐攝影機依 `frame_width` 換算成實際像素；`0` = 細線純零交越 |
 
-`[input]` 由共用 lib `vfa_config` 提供、四包同一份定義，故本包也接受 `camera_ids`
+`[input]` 由共用 lib `vfa_config` 提供、五包同一份定義，故本包也接受 `camera_ids`
 （只有 `video_analyze` 會讀）；`bucket_minutes` 於 issue #79 由 `[line]` 移到這裡，沿用
 舊位置（含 `LINE__BUCKET_MINUTES`）會直接報錯並指出新位置與新的環境變數名
 `INPUT__BUCKET_MINUTES`。理由見 [ADR-008](../docs/adr/shared/008-config-section-namespace.md)。

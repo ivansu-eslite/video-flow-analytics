@@ -1,4 +1,7 @@
-"""一支影片從頭到尾：輸出的規格、補前 3 格的邊界、資料不符時不留東西。"""
+"""一支影片從頭到尾：輸出的規格、補前 3 格的邊界、資料不符時不留東西。
+
+只測得到 CPU 讀片與壓縮；顯示卡那條路 CI 跑不了，要在有顯示卡的機器上另外驗。
+"""
 
 from pathlib import Path
 
@@ -129,6 +132,28 @@ def test_a_size_mismatch_is_rejected(tmp_path):
 
     with pytest.raises(ValueError, match="位置對不上"):
         mask_segment(_job(tmp_path))
+
+
+@pytest.mark.parametrize("replaced", ["head_boxes.parquet", "a.mkv"])
+def test_inputs_replaced_midway_leave_nothing(tmp_path, monkeypatch, replaced):
+    """途中重跑偵測：留下用舊框遮的影片，下次執行會把它當成已經做好。"""
+    write_video(tmp_path / "a.mkv", frames=6)
+    write_heads(tmp_path / "head_boxes.parquet", head_rows(_CAMERA, "a.mkv", 6))
+    real_load = ms.load_segment_heads
+
+    def _load_then_replace(*args):
+        heads = real_load(*args)
+        fresh = tmp_path / "fresh"
+        fresh.write_bytes((tmp_path / replaced).read_bytes())
+        fresh.replace(tmp_path / replaced)
+        return heads
+
+    monkeypatch.setattr(ms, "load_segment_heads", _load_then_replace)
+
+    with pytest.raises(ValueError, match="被換掉"):
+        mask_segment(_job(tmp_path))
+
+    assert _leftovers(tmp_path) == []
 
 
 @pytest.mark.parametrize("stage", ["mask_frame", "MaskedVideoWriter.write"])

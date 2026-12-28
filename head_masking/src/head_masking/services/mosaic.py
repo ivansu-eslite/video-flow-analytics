@@ -12,11 +12,11 @@ from typing import NamedTuple
 import cv2
 import numpy as np
 
-from head_masking.config.constants import BOX_SCALE, GRAY, MIN_MOSAIC_SIDE, MOSAIC_GRID
+from head_masking.config.constants import BOX_SCALE, GRAY, MAX_GRAY_SIDE, MOSAIC_GRID
 
 
 class Rect(NamedTuple):
-    """畫面上的矩形，四個值都是偶數（色度是 2×2 取樣，奇數對不齊）。"""
+    """矩形，可以超出畫面；四個值都是偶數（色度是 2×2 取樣，奇數對不齊）。"""
 
     x1: int
     y1: int
@@ -52,7 +52,10 @@ def split_planes(frame: np.ndarray, pixel_format: str) -> Planes:
 
 
 def expand_box(box: np.ndarray, width: int, height: int) -> Rect | None:
-    """偵測框以中心放大、裁進畫面，再往外對齊到偶數。
+    """偵測框以中心放大，再往外對齊到偶數。
+
+    不裁進畫面：先裁再取內切橢圓的話，貼著畫面邊緣的頭，橢圓中心會往內偏，靠邊那側
+    反而露出來。超出畫面的部分由 `mosaic_ellipse` 略過。
 
     Args:
         box: `(x1, y1, x2, y2)`，原始解析度的像素。
@@ -60,20 +63,25 @@ def expand_box(box: np.ndarray, width: int, height: int) -> Rect | None:
         height: 畫面高（偶數）。
 
     Returns:
-        要遮的矩形；整個落在畫面外時為 `None`。
+        要遮的矩形；沒有任何部分在畫面內時為 `None`。
     """
     x1, y1, x2, y2 = (float(v) for v in box)
     grow_x = (x2 - x1) * (BOX_SCALE - 1) / 2
     grow_y = (y2 - y1) * (BOX_SCALE - 1) / 2
     rect = Rect(
-        max(0, floor((x1 - grow_x) / 2) * 2),
-        max(0, floor((y1 - grow_y) / 2) * 2),
-        min(width, ceil((x2 + grow_x) / 2) * 2),
-        min(height, ceil((y2 + grow_y) / 2) * 2),
+        floor((x1 - grow_x) / 2) * 2,
+        floor((y1 - grow_y) / 2) * 2,
+        ceil((x2 + grow_x) / 2) * 2,
+        ceil((y2 + grow_y) / 2) * 2,
     )
-    if rect.x2 <= rect.x1 or rect.y2 <= rect.y1:
+    seen = _visible(rect, width, height)
+    if seen.x2 <= seen.x1 or seen.y2 <= seen.y1:
         return None
     return rect
+
+
+def _visible(rect: Rect, width: int, height: int) -> Rect:
+    return Rect(max(0, rect.x1), max(0, rect.y1), min(width, rect.x2), min(height, rect.y2))
 
 
 @lru_cache(maxsize=512)
@@ -86,7 +94,9 @@ def _ellipse_mask(width: int, height: int) -> np.ndarray:
     return mask
 
 
-def _mosaic_plane(roi: np.ndarray, gray: bool) -> None:
+def _mosaic_plane(plane: np.ndarray, rect: Rect, gray: bool) -> None:
+    seen = _visible(rect, plane.shape[1], plane.shape[0])
+    roi = plane[seen.y1 : seen.y2, seen.x1 : seen.x2]
     height, width = roi.shape[:2]
     if gray:
         patch = np.full_like(roi, GRAY)
@@ -95,17 +105,18 @@ def _mosaic_plane(roi: np.ndarray, gray: bool) -> None:
         small = cv2.resize(roi, cells, interpolation=cv2.INTER_AREA)
         patch = cv2.resize(small, (width, height), interpolation=cv2.INTER_NEAREST)
     # 用遮罩複製而不是布林索引：結果相同，實測快兩倍以上
-    cv2.copyTo(patch, _ellipse_mask(width, height), roi)
+    ellipse = _ellipse_mask(rect.x2 - rect.x1, rect.y2 - rect.y1)
+    left, top = seen.x1 - rect.x1, seen.y1 - rect.y1
+    cv2.copyTo(patch, ellipse[top : top + height, left : left + width], roi)
 
 
 def mosaic_ellipse(planes: Planes, rect: Rect) -> None:
     """把 `rect` 內切的橢圓就地打上馬賽克；框太小時填灰。"""
-    gray = min(rect.x2 - rect.x1, rect.y2 - rect.y1) < MIN_MOSAIC_SIDE
-    _mosaic_plane(planes.luma[rect.y1 : rect.y2, rect.x1 : rect.x2], gray)
+    seen = _visible(rect, planes.luma.shape[1], planes.luma.shape[0])
+    gray = min(seen.x2 - seen.x1, seen.y2 - seen.y1) <= MAX_GRAY_SIDE
+    _mosaic_plane(planes.luma, rect, gray)
     for chroma in planes.chroma:
-        _mosaic_plane(
-            chroma[rect.y1 // 2 : rect.y2 // 2, rect.x1 // 2 : rect.x2 // 2], gray
-        )
+        _mosaic_plane(chroma, Rect(*(v // 2 for v in rect)), gray)
 
 
 def mask_frame(planes: Planes, history: Iterable[np.ndarray]) -> None:

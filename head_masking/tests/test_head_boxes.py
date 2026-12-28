@@ -46,6 +46,14 @@ def test_a_gap_in_the_frames_is_rejected(path, missing):
         load_segment_heads(path, "cam", "a.mkv")
 
 
+def test_a_box_with_missing_coordinates_is_rejected(path):
+    """少一個座標不能當成「這一格沒有頭」。"""
+    write_heads(path, head_rows("cam", "a.mkv", 2, {1: [(40, None, 80, 70)]}))
+
+    with pytest.raises(ValueError, match="部分座標"):
+        load_segment_heads(path, "cam", "a.mkv")
+
+
 def test_mixed_frame_sizes_are_rejected(path):
     rows = head_rows("cam", "a.mkv", 2)
     write_heads(path, [rows[0], (*rows[1][:-2], 3840, 2160)])

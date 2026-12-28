@@ -90,12 +90,15 @@ class _Workers:
                 return False
             process.start()
             self._running.add(process)
+        # 沒有時限：壓縮或顯示卡驅動若整個卡死，這裡會一直等（見 README「已知限制」）
         process.join()
         with self._lock:
             self._running.discard(process)
         if process.exitcode != 0:
-            # 進程被系統砍掉時來不及自己收拾
+            # 進程被系統砍掉時來不及自己收拾；改名之後才當掉的，成品也不留，免得回報失敗
+            # 卻有檔案、下次又被當成做好了
             job.tmp.unlink(missing_ok=True)
+            job.output.unlink(missing_ok=True)
             logger.error(
                 "影片處理失敗",
                 camera_id=job.camera_id,

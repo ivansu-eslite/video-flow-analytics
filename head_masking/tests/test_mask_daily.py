@@ -1,8 +1,15 @@
-"""一整天：一支出事不影響其他支、舊的輸出不會被當成新的、同一天不能同時跑兩份。"""
+"""一整天：一支出事不影響其他支、舊的輸出不會被當成新的、同一天不能同時跑兩份、
+中止時立刻停。
+
+顯示卡只測到「選哪一個」的判斷（用假的試用函式），沒有真的用顯示卡讀片或壓縮。
+"""
 
 import fcntl
 import os
 import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -29,6 +36,33 @@ def _die_on_the_second_video(job: SegmentJob) -> None:
         job.tmp.write_bytes(b"half")
         os.kill(os.getpid(), signal.SIGKILL)
     run_segment_job(job)
+
+
+def _crash_after_finishing(job: SegmentJob) -> None:
+    """成品已經改名，收尾時才當掉。"""
+    run_segment_job(job)
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+# 正式的 main，只把每一格的壓縮拖慢，讓影片做不完
+_SLOW_MAIN = """
+import functools, time
+from head_masking import main as entry
+from head_masking.services import mask_segment
+from head_masking.services.mask_daily import mask_daily
+
+def slow_job(job):
+    write = mask_segment.MaskedVideoWriter.write
+    def slow_write(self, frame):
+        time.sleep(1)
+        write(self, frame)
+    mask_segment.MaskedVideoWriter.write = slow_write
+    mask_segment.run_segment_job(job)
+
+if __name__ == "__main__":
+    entry.mask_daily = functools.partial(mask_daily, run_job=slow_job)
+    entry.main()
+"""
 
 
 def _write_all_heads(root: Path, videos=_VIDEOS, frames: int = _FRAMES) -> None:
@@ -60,6 +94,60 @@ def test_a_killed_worker_does_not_take_the_others_down(day):
     assert _masked(day) == set(_VIDEOS) - {_VIDEOS[1]}
     assert [(p.parent.name, p.name) for p in result.failed] == [_VIDEOS[1]]
     assert len(result.done) == 3
+
+
+def test_a_crash_after_the_rename_still_counts_as_failed(day):
+    """回報失敗就不能留著檔案，否則下次會被當成做好了。"""
+    result = _run(day, camera_ids=["cam001"], run_job=_crash_after_finishing)
+
+    assert len(result.failed) == 2
+    assert _masked(day) == set()
+
+
+@pytest.mark.parametrize("how", ["ctrl_c", "kill"])
+def test_stopping_does_not_wait_for_the_current_videos(workspace, how):
+    """Ctrl+C 送給整組進程、`kill` 只送給主進程，兩種都要立刻停、不留子進程與殘檔。"""
+    frames = 60
+    for camera, segment in _VIDEOS:
+        write_video(source_path(workspace, camera, segment), frames)
+    _write_all_heads(workspace, frames=frames)
+    script = workspace / "slow_main.py"
+    script.write_text(_SLOW_MAIN, encoding="utf-8")
+    env = os.environ | {
+        "INPUT__BUCKET_DIR": str(workspace / "bucket_test"),
+        "INPUT__DATE": DAY.isoformat(),
+        "MASK__DEVICE": "cpu",
+    }
+    process = subprocess.Popen(
+        [sys.executable, str(script)], env=env, start_new_session=True, stderr=subprocess.DEVNULL
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while len(list((day_dir(workspace) / "masked").glob("*/*.tmp"))) < 2:
+            assert process.poll() is None and time.monotonic() < deadline, "還沒開工就結束了"
+            time.sleep(0.05)
+        if how == "ctrl_c":
+            os.killpg(process.pid, signal.SIGINT)
+        else:
+            process.terminate()
+        # 一支要跑 60 秒以上，等得到就代表沒有等它做完
+        assert process.wait(timeout=20) != 0
+        deadline = time.monotonic() + 10
+        while _group_alive(process.pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not _group_alive(process.pid), "還有子進程在跑"
+    finally:
+        if _group_alive(process.pid):
+            os.killpg(process.pid, signal.SIGKILL)
+    assert _masked(workspace) == set()
+
+
+def _group_alive(group: int) -> bool:
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def test_finished_videos_are_skipped_and_failed_ones_retried(day):
@@ -168,4 +256,8 @@ def test_device_choice(day):
     # 第一支是壞檔時改拿下一支試，不能因此判定顯示卡不能用
     probed.clear()
     assert choose_device("auto", [broken, good], probe(True)) == "gpu"
+    assert probed == [good]
+    # 全部讀不出來是影片的問題，不能報成顯示卡開不起來
+    assert choose_device("gpu", [broken], probe(True)) == "gpu"
+    assert choose_device("auto", [broken], probe(True)) == "cpu"
     assert probed == [good]

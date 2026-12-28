@@ -1,6 +1,6 @@
 """共用 `[input]` 區塊與 `config.toml` 定位的回歸測試。
 
-重點守護兩件事：`InputConfig` 是四包欄位的**聯集**（少一個欄位就會讓設了對應
+重點守護兩件事：`InputConfig` 是五包欄位的**聯集**（少一個欄位就會讓設了對應
 `INPUT__*` 環境變數的環境把不讀該欄位的套件打死，見 ADR-008）；`get_toml_path` 定位
 的是**呼叫端**的套件根，不是本 lib 的。
 """
@@ -14,11 +14,11 @@ from vfa_config import InputConfig, find_project_root, get_toml_path
 
 
 def test_input_config_covers_all_four_packages_fields():
-    """`[input]` 的欄位必須是四包需求的聯集，逐一釘住。
+    """`[input]` 的欄位必須是五包需求的聯集，逐一釘住。
 
     刪掉其中任一欄（例如「`flow_report` 用不到 `camera_ids`」）就會讓設了
     `INPUT__CAMERA_IDS` 的環境把該包打死在 import 期。這支測試是那個回歸的門，
-    新增欄位時一併更新，並確認該名稱在四包沒有語義衝突。
+    新增欄位時一併更新，並確認該名稱在五包沒有語義衝突。
     """
     assert set(InputConfig.model_fields) == {
         "bucket_dir",
@@ -78,7 +78,7 @@ def test_find_project_root_returns_none_when_no_pyproject(tmp_path):
 def test_get_toml_path_resolves_relative_to_caller_not_this_lib():
     """路徑要由傳入的 `caller_file` 決定，不是本 lib 的位置。
 
-    抽成共用函式的關鍵風險：實作若還是用本檔的 `__file__`，四包都會去讀
+    抽成共用函式的關鍵風險：實作若還是用本檔的 `__file__`，五包都會去讀
     `libs/vfa_config/config.toml`（不存在），全部靜默退回預設參數。
     """
     lib_root = find_project_root(Path(__file__).resolve())
