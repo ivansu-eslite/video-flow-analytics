@@ -9,6 +9,10 @@ import polars as pl
 from head_masking.config.constants import HEAD_BOXES_COLUMNS
 
 
+class HeadBoxesError(ValueError):
+    """人頭框不齊，或跟影片對不上：不知道某些格的頭在哪裡，不能照做。"""
+
+
 class SegmentHeads(NamedTuple):
     """一支影片的人頭框。
 
@@ -28,7 +32,7 @@ def require_columns(path: Path) -> None:
 
     Raises:
         FileNotFoundError: 沒有人頭框檔。
-        ValueError: 缺少需要的欄位。
+        HeadBoxesError: 缺少需要的欄位。
     """
     if not path.exists():
         raise FileNotFoundError(
@@ -37,7 +41,7 @@ def require_columns(path: Path) -> None:
         )
     missing = set(HEAD_BOXES_COLUMNS) - set(pl.read_parquet_schema(path))
     if missing:
-        raise ValueError(f"{path} 缺少欄位 {sorted(missing)}，請用現在的 video_analyze 重跑。")
+        raise HeadBoxesError(f"{path} 缺少欄位 {sorted(missing)}，請用現在的 video_analyze 重跑。")
 
 
 def recorded_segments(path: Path) -> set[tuple[str, str]]:
@@ -49,8 +53,8 @@ def load_segment_heads(path: Path, camera_id: str, segment: str) -> SegmentHeads
     """只讀一支影片的人頭框，並確認每一格都有紀錄。
 
     Raises:
-        ValueError: 沒有這支影片、格數不連續，或尺寸不只一種。這幾種都代表不知道某些格
-            裡有沒有人頭，不能當成「沒有人頭」照做。
+        HeadBoxesError: 沒有這支影片、格數不連續、尺寸不只一種，或有人頭框只記了部分座標。
+            這幾種都代表不知道某些格裡有沒有人頭，不能當成「沒有人頭」照做。
     """
     rows = (
         pl.scan_parquet(path)
@@ -60,21 +64,21 @@ def load_segment_heads(path: Path, camera_id: str, segment: str) -> SegmentHeads
         .collect()
     )
     if rows.is_empty():
-        raise ValueError(f"人頭框裡沒有 {camera_id}/{segment} 這支影片，請先對它跑偵測。")
+        raise HeadBoxesError(f"人頭框裡沒有 {camera_id}/{segment} 這支影片，請先對它跑偵測。")
     frame_ids = rows["frame_id"].to_numpy()
     present, starts = np.unique(frame_ids, return_index=True)
     if present[0] != 0 or present[-1] != len(present) - 1:
-        raise ValueError(
+        raise HeadBoxesError(
             f"{camera_id}/{segment} 的人頭框格數不連續：最後一格是 {present[-1]}，"
             f"卻只有 {len(present)} 格有紀錄。"
         )
     sizes = rows.select("frame_width", "frame_height").unique().rows()
     if len(sizes) != 1:
-        raise ValueError(f"{camera_id}/{segment} 的人頭框有不只一種畫面尺寸：{sizes}。")
+        raise HeadBoxesError(f"{camera_id}/{segment} 的人頭框有不只一種畫面尺寸：{sizes}。")
     boxes = rows.select("x1", "y1", "x2", "y2").cast(pl.Float32).to_numpy()
     absent = np.isnan(boxes)
     if (absent.any(axis=1) != absent.all(axis=1)).any():
-        raise ValueError(f"{camera_id}/{segment} 有人頭框只記了部分座標，不知道頭在哪裡。")
+        raise HeadBoxesError(f"{camera_id}/{segment} 有人頭框只記了部分座標，不知道頭在哪裡。")
     per_frame = [
         # null 讀成 NaN，是「這一格沒有人頭」的那一列
         frame[~np.isnan(frame).any(axis=1)]

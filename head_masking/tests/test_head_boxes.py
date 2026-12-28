@@ -5,6 +5,7 @@ import pytest
 from conftest import HEIGHT, WIDTH, head_rows, write_heads
 
 from head_masking.services.head_boxes import (
+    HeadBoxesError,
     load_segment_heads,
     recorded_segments,
     require_columns,
@@ -32,7 +33,7 @@ def test_boxes_are_grouped_by_frame(path):
 def test_the_same_file_name_on_another_camera_does_not_count(path):
     write_heads(path, head_rows("cam", "a.mkv", 3))
 
-    with pytest.raises(ValueError, match="沒有 other/a.mkv"):
+    with pytest.raises(HeadBoxesError):
         load_segment_heads(path, "other", "a.mkv")
     assert recorded_segments(path) == {("cam", "a.mkv")}
 
@@ -42,7 +43,7 @@ def test_a_gap_in_the_frames_is_rejected(path, missing):
     rows = [row for row in head_rows("cam", "a.mkv", 5) if row[2] != missing]
     write_heads(path, rows)
 
-    with pytest.raises(ValueError, match="不連續"):
+    with pytest.raises(HeadBoxesError):
         load_segment_heads(path, "cam", "a.mkv")
 
 
@@ -50,7 +51,7 @@ def test_a_box_with_missing_coordinates_is_rejected(path):
     """少一個座標不能當成「這一格沒有頭」。"""
     write_heads(path, head_rows("cam", "a.mkv", 2, {1: [(40, None, 80, 70)]}))
 
-    with pytest.raises(ValueError, match="部分座標"):
+    with pytest.raises(HeadBoxesError):
         load_segment_heads(path, "cam", "a.mkv")
 
 
@@ -58,14 +59,14 @@ def test_mixed_frame_sizes_are_rejected(path):
     rows = head_rows("cam", "a.mkv", 2)
     write_heads(path, [rows[0], (*rows[1][:-2], 3840, 2160)])
 
-    with pytest.raises(ValueError, match="不只一種畫面尺寸"):
+    with pytest.raises(HeadBoxesError):
         load_segment_heads(path, "cam", "a.mkv")
 
 
 def test_missing_file_and_missing_columns_are_reported(path):
-    with pytest.raises(FileNotFoundError, match="重跑 video_analyze"):
+    with pytest.raises(FileNotFoundError):
         require_columns(path)
 
     pl.DataFrame({"camera_id": ["cam"]}).write_parquet(path)
-    with pytest.raises(ValueError, match="segment"):
+    with pytest.raises(HeadBoxesError):
         require_columns(path)

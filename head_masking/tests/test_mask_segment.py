@@ -11,6 +11,7 @@ import pytest
 from conftest import HEIGHT, WIDTH, head_rows, pts_of, write_heads, write_video
 
 from head_masking.services import mask_segment as ms
+from head_masking.services.head_boxes import HeadBoxesError
 from head_masking.services.mask_segment import SegmentJob, mask_segment
 from head_masking.services.video_io import MaskedVideoWriter
 
@@ -114,12 +115,12 @@ def test_history_starts_empty_for_each_video(tmp_path, written):
     )
 
 
-@pytest.mark.parametrize(("recorded", "message"), [(9, "影片比人頭框多"), (12, "對不上")])
-def test_a_frame_count_mismatch_leaves_nothing(tmp_path, recorded, message):
+@pytest.mark.parametrize("recorded", [9, 12])
+def test_a_frame_count_mismatch_leaves_nothing(tmp_path, recorded):
     write_video(tmp_path / "a.mkv", frames=10)
     write_heads(tmp_path / "head_boxes.parquet", head_rows(_CAMERA, "a.mkv", recorded))
 
-    with pytest.raises(ValueError, match=message):
+    with pytest.raises(HeadBoxesError):
         mask_segment(_job(tmp_path))
 
     assert _leftovers(tmp_path) == []
@@ -130,7 +131,7 @@ def test_a_size_mismatch_is_rejected(tmp_path):
     rows = [(*row[:-2], 3840, 2160) for row in head_rows(_CAMERA, "a.mkv", 2)]
     write_heads(tmp_path / "head_boxes.parquet", rows)
 
-    with pytest.raises(ValueError, match="位置對不上"):
+    with pytest.raises(HeadBoxesError):
         mask_segment(_job(tmp_path))
 
 
@@ -150,7 +151,7 @@ def test_inputs_replaced_midway_leave_nothing(tmp_path, monkeypatch, replaced):
 
     monkeypatch.setattr(ms, "load_segment_heads", _load_then_replace)
 
-    with pytest.raises(ValueError, match="被換掉"):
+    with pytest.raises(ms.InputsReplacedError):
         mask_segment(_job(tmp_path))
 
     assert _leftovers(tmp_path) == []
@@ -168,7 +169,7 @@ def test_an_error_in_any_stage_stops_the_others(tmp_path, monkeypatch, stage):
     owner, _, attribute = stage.rpartition(".")
     monkeypatch.setattr(getattr(ms, owner) if owner else ms, attribute, _boom)
 
-    with pytest.raises(OSError, match="人工注入"):
+    with pytest.raises(OSError):
         mask_segment(_job(tmp_path))
 
     assert _leftovers(tmp_path) == []

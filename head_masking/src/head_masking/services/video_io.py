@@ -31,8 +31,10 @@ _ENCODER_OPTIONS = {
 # 輸出先寫成 `.tmp`，容器格式不能靠檔名猜
 _CONTAINER_FORMAT = {"mkv": "matroska"}
 _BT709 = 1
-_PROBE_TIMEOUT_SECONDS = 120
 _LIMITED_RANGE = 1
+# 試開顯示卡最多等多久。正常幾秒內就有結果，只防驅動卡死時整批停在這裡；更慢的機器
+# 會被誤判成不能用時再放寬
+_PROBE_TIMEOUT_SECONDS = 120
 
 
 class Frame(NamedTuple):

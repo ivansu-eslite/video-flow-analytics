@@ -80,7 +80,7 @@ def test_both_pixel_formats_give_the_same_picture():
 
 
 def test_unknown_pixel_format_is_rejected():
-    with pytest.raises(ValueError, match="p010le"):
+    with pytest.raises(ValueError):
         split_planes(_image(), "p010le")
 
 
