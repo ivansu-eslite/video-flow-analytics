@@ -6,6 +6,7 @@ from conftest import HEIGHT, WIDTH, head_rows, write_heads
 
 from head_masking.services.head_boxes import (
     HeadBoxesError,
+    HeadBoxesMissingError,
     load_segment_heads,
     recorded_segments,
     require_columns,
@@ -64,7 +65,7 @@ def test_mixed_frame_sizes_are_rejected(path):
 
 
 def test_missing_file_and_missing_columns_are_reported(path):
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(HeadBoxesMissingError):
         require_columns(path)
 
     pl.DataFrame({"camera_id": ["cam"]}).write_parquet(path)

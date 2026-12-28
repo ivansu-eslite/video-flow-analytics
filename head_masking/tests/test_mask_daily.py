@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 from conftest import DAY, day_dir, head_rows, source_path, write_heads, write_video
 
+from head_masking.services.head_boxes import HeadBoxesMissingError
 from head_masking.services.mask_daily import mask_daily
 from head_masking.services.mask_segment import SegmentJob, run_segment_job
 from head_masking.services.segments import list_segments
@@ -126,7 +127,7 @@ def test_stopping_does_not_wait_for_the_current_videos(workspace, how):
         [sys.executable, str(script)], env=env, start_new_session=True, stderr=subprocess.DEVNULL
     )
     try:
-        # 正常幾秒內就開工，只防測試卡死；機器更慢再放寬
+        # 正常約 10 秒：每格拖慢 1 秒，壓到約第 9 格檔案才出現。只防測試卡死；機器更慢再放寬
         deadline = time.monotonic() + 60
         while len(list((day_dir(workspace) / "masked").glob("*/*.tmp"))) < 2:
             assert process.poll() is None and time.monotonic() < deadline, "還沒開工就結束了"
@@ -219,7 +220,7 @@ def test_leftovers_of_a_killed_run_are_cleared(day):
 def test_a_day_without_heads_says_what_to_do(day):
     (day_dir(day) / "head_boxes.parquet").unlink()
 
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(HeadBoxesMissingError):
         _run(day)
 
 

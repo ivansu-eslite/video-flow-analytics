@@ -13,6 +13,13 @@ class HeadBoxesError(ValueError):
     """人頭框不齊，或跟影片對不上：不知道某些格的頭在哪裡，不能照做。"""
 
 
+class HeadBoxesMissingError(FileNotFoundError):
+    """當天還沒有人頭框檔，要先重跑偵測。
+
+    自成一型：polars 讀不到檔也丟 `FileNotFoundError`，但沒有說該怎麼辦。
+    """
+
+
 class SegmentHeads(NamedTuple):
     """一支影片的人頭框。
 
@@ -31,11 +38,11 @@ def require_columns(path: Path) -> None:
     """檔案不存在或缺欄就報錯，在開工前擋下。
 
     Raises:
-        FileNotFoundError: 沒有人頭框檔。
+        HeadBoxesMissingError: 沒有人頭框檔。
         HeadBoxesError: 缺少需要的欄位。
     """
     if not path.exists():
-        raise FileNotFoundError(
+        raise HeadBoxesMissingError(
             f"找不到 {path}。遮蔽要用偵測時存下的人頭框，請先對同一天重跑 video_analyze"
             "（在它開始存人頭框之前分析過的日期也要重跑）。"
         )
