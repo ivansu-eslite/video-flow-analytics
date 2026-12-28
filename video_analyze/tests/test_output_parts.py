@@ -31,11 +31,15 @@ from video_analyze.config.constants import (
     TRACKING_RESULTS_SCHEMA,
 )
 from video_analyze.services import output_parts as op
+from video_analyze.services.head_boxes import HeadBoxCollector
 from video_analyze.services.output_parts import (
     claim_parts_dir,
+    head_boxes_path_for,
+    head_part_path,
     merge_parts,
     parts_dir_for,
     plan_routes,
+    remove_stale_head_boxes,
     shard_part_path,
     sweep_parts_dir,
 )
@@ -508,3 +512,68 @@ def test_a_failed_cleanup_still_leaves_the_official_file(tmp_path, monkeypatch):
 
     assert rows == 2
     assert results_path.exists()
+
+
+# --- 人頭框 ---------------------------------------------------------------
+
+
+def _write_head_part(path: Path, camera_id: str, frames: int) -> None:
+    collector = HeadBoxCollector(path)
+    for i in range(frames):
+        collector.add(camera_id, "a.mkv", i, np.zeros((0, 5), np.float32), 1920, 1080)
+    collector.save()
+
+
+def test_merge_writes_head_boxes_before_the_tracking_results(tmp_path, monkeypatch):
+    """追蹤結果在位要能代表人頭框也完整，所以人頭框必須先就位。"""
+    results_path = _results_path(tmp_path)
+    parts_dir = parts_dir_for(results_path)
+    _write_part(shard_part_path(parts_dir, 0), "loc_cam001", rows=1)
+    _write_head_part(head_part_path(parts_dir, 0), "loc_cam001", frames=3)
+    _write_head_part(head_part_path(parts_dir, 1), "loc_cam002", frames=0)
+    placed: list[str] = []
+    real_replace = Path.replace
+
+    def _recording_replace(self, target):
+        placed.append(Path(target).name)
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", _recording_replace)
+
+    rows = merge_parts(
+        results_path,
+        [shard_part_path(parts_dir, 0)],
+        [head_part_path(parts_dir, 0), head_part_path(parts_dir, 1)],
+    )
+
+    assert rows == 1  # 回傳的是追蹤結果的列數
+    assert placed == ["head_boxes.parquet", "tracking_results.parquet"]
+    assert pl.read_parquet(head_boxes_path_for(results_path)).height == 3
+    assert not parts_dir.exists()
+
+
+def test_a_missing_head_part_blocks_both_files(tmp_path):
+    results_path = _results_path(tmp_path)
+    parts_dir = parts_dir_for(results_path)
+    _write_part(shard_part_path(parts_dir, 0), "loc_cam001", rows=1)
+
+    with pytest.raises(RuntimeError, match="part 檔不存在"):
+        merge_parts(
+            results_path, [shard_part_path(parts_dir, 0)], [head_part_path(parts_dir, 0)]
+        )
+
+    assert not results_path.exists()
+    assert not head_boxes_path_for(results_path).exists()
+
+
+def test_stale_head_boxes_are_removed_when_heads_are_not_detected(tmp_path):
+    """舊的人頭框留著，遮蔽端會拿上一次的框去遮這一次的片。"""
+    results_path = _results_path(tmp_path)
+    stale = head_boxes_path_for(results_path)
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"old")
+
+    remove_stale_head_boxes(results_path)
+    remove_stale_head_boxes(results_path)  # 沒有舊檔時不出錯
+
+    assert not stale.exists()

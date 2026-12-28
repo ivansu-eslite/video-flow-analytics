@@ -7,7 +7,11 @@ from pathlib import Path
 from vfa_observability import StructuredLogger
 from vfa_registry import load_registry
 
-from video_analyze.config.constants import OUTPUT_ROOT, TRACKING_RESULTS_FILENAME
+from video_analyze.config.constants import (
+    HEAD_CLASS_ID,
+    OUTPUT_ROOT,
+    TRACKING_RESULTS_FILENAME,
+)
 from video_analyze.models.config import settings
 from video_analyze.services.batching import (
     RING_SLOTS,
@@ -20,9 +24,12 @@ from video_analyze.services.inference import InferencePipeline
 from video_analyze.services.letterbox import INFER_HEIGHT, INFER_WIDTH
 from video_analyze.services.output_parts import (
     claim_parts_dir,
+    head_boxes_path_for,
+    head_part_path,
     merge_parts,
     parts_dir_for,
     plan_routes,
+    remove_stale_head_boxes,
     shard_part_path,
 )
 from video_analyze.services.track_worker import (
@@ -54,11 +61,14 @@ class AnalysisResult:
             `tracking_results.parquet`，格式不同會導致靜默地全數落空。
         tracking_results_path: 追蹤結果 parquet 的路徑（字串，非 `Path`
             物件；需要 `Path` 操作時呼叫端須自行包一層 `Path(...)`）。
+        head_boxes_path: 人頭框 parquet 的路徑（字串）；偵測類別不含人頭、這次沒有
+            產出時為 `None`。
     """
 
     date: datetime.date
     camera_ids: list[str]
     tracking_results_path: str
+    head_boxes_path: str | None = None
 
 
 def run_inference_pipeline(
@@ -117,6 +127,13 @@ def run_inference_pipeline(
         )
         raise
     pipeline.start_loop(data_queues, free_queues, rings)
+
+
+def segment_names_by_start(
+    segments_per_stream: list[list[SegmentInfo]],
+) -> list[dict[datetime.datetime, str]]:
+    """各路「片段起始時間 → 片段檔名」的對照，索引即 stream_id。"""
+    return [{s.start: s.path.name for s in segments} for segments in segments_per_stream]
 
 
 def _terminate_all(processes: list[mp.Process]) -> None:
@@ -222,6 +239,14 @@ def analyze_daily(
     lock_fd = claim_parts_dir(results_path)
     parts_dir = parts_dir_for(results_path)
     part_paths = [shard_part_path(parts_dir, shard_id) for shard_id in range(num_shards)]
+    # 沒有偵測人頭時不產出人頭框檔。不能寫成「每格都沒有頭」：遮蔽端會照著產出一支
+    # 完全沒遮的影片，而且回報成功
+    head_part_paths = (
+        [head_part_path(parts_dir, shard_id) for shard_id in range(num_shards)]
+        if HEAD_CLASS_ID in settings.model.classes
+        else None
+    )
+    segment_names = segment_names_by_start(segments_per_stream)
     try:
         # 影格走共享記憶體環形緩衝，queue 只傳輕量索引，避免每格 6MB 走 pickle + pipe
         data_queues = [mp.Queue() for _ in range(num_streams)]
@@ -268,6 +293,8 @@ def analyze_daily(
                         frozenset(
                             sid for sid in range(num_streams) if route[sid] == shard_id
                         ),
+                        segment_names,
+                        head_part_paths[shard_id] if head_part_paths else None,
                     ),
                 )
                 track_proc.start()
@@ -323,7 +350,9 @@ def analyze_daily(
 
         # 各片都正常收尾了（否則上面的檢查會擋下），這裡才把 part 合併成正式檔名。
         # 合併失敗不留下正式檔，parts 目錄則由下一次執行認領時清掉
-        merge_parts(results_path, part_paths)
+        if head_part_paths is None:
+            remove_stale_head_boxes(results_path)
+        merge_parts(results_path, part_paths, head_part_paths)
     finally:
         # 鎖的存續期到合併完成為止。正式執行時進程接著就結束了，kernel 也會做同一件事；
         # 明寫是為了讓 in-process 呼叫（測試、批次跑多天）不把 fd 一路累積下去
@@ -333,4 +362,5 @@ def analyze_daily(
         date=date,
         camera_ids=stream_names,
         tracking_results_path=str(results_path),
+        head_boxes_path=str(head_boxes_path_for(results_path)) if head_part_paths else None,
     )

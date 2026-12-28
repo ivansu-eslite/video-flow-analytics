@@ -11,6 +11,7 @@ outputs/<bucket>/<date>/
     .lock                         ← flock 認領這一天（0 byte，主進程持有）
     shard0.parquet                ← 該片正常收尾後 rename 出來的
     shard1.parquet.tmp            ← 該片還在寫
+    heads0.parquet                ← 該片的人頭框，合併成 `head_boxes.parquet`
 ```
 
 **鎖的持有者是主進程**，不是任何一個追蹤進程：認領、跑、合併三段要被同一把鎖蓋住，
@@ -34,6 +35,7 @@ import pyarrow.parquet as pq
 from vfa_observability import StructuredLogger
 
 from video_analyze.config.constants import (
+    HEAD_BOXES_FILENAME,
     PARTS_LOCK_FILENAME,
     TRACKING_RESULTS_PARTS_DIRNAME,
 )
@@ -52,6 +54,7 @@ _CLAIM_ATTEMPTS = 5
 # 則由下一次認領一併清掉。與 part 檔名不衝突（`shard<k>.parquet`），故合併讀入的清單
 # 由呼叫端明確給定，本模組不掃目錄。
 _MERGE_TMP_FILENAME = "merged.parquet.tmp"
+_MERGE_HEADS_TMP_FILENAME = "merged_heads.parquet.tmp"
 
 # 合併時一次搬多少列。明寫而不是吃 `iter_batches` 的預設值，是因為它決定合併的峰值
 # 記憶體：實際峰值是「一個 row group 或這個數字，取大的」——row group 由寫入端的
@@ -71,6 +74,27 @@ def shard_part_path(parts_dir: Path, shard_id: int) -> Path:
     跑完即刪），所以編號只要在一次執行內唯一就夠。
     """
     return parts_dir / f"shard{shard_id}.parquet"
+
+
+def head_part_path(parts_dir: Path, shard_id: int) -> Path:
+    """回傳第 `shard_id` 片的人頭框 part 檔路徑。"""
+    return parts_dir / f"heads{shard_id}.parquet"
+
+
+def head_boxes_path_for(results_path: Path) -> Path:
+    """回傳 `results_path` 同一天的 `head_boxes.parquet` 路徑。"""
+    return results_path.with_name(HEAD_BOXES_FILENAME)
+
+
+def remove_stale_head_boxes(results_path: Path) -> None:
+    """這次不存人頭框時，刪掉同一天上次留下的那份。
+
+    留著的話，遮蔽端會拿舊的框去遮，看不出它跟這次的追蹤結果不是同一次跑出來的。
+    """
+    stale = head_boxes_path_for(results_path)
+    if stale.exists():
+        stale.unlink()
+        logger.warning("這次的偵測類別不含人頭，已刪除上次留下的人頭框檔", path=str(stale))
 
 
 def claim_parts_dir(results_path: Path) -> int:
@@ -241,55 +265,8 @@ def plan_routes(stream_fps: list[float], shards: int) -> list[int]:
     return route
 
 
-def merge_parts(results_path: Path, part_paths: list[Path]) -> int:
-    """把各片的 part 檔合併成下游看的那一個 parquet，成功後清掉 parts 目錄。
-
-    **逐批串流搬運，不整支讀進記憶體**：一整天的追蹤明細在磁碟上約 2 GB（4500 萬列），
-    攤成 arrow table 是 4.9 GB——`pq.read_table` 會把它整份具體化，而 `TRACKER__SHARDS=1`
-    （量測用的對照組）就是一支 part 裝整天。改走 `iter_batches` 之後峰值只有一個 row
-    group（20 萬列、數十 MB）的量級，與天數規模無關，輸出的檔案內容不變。全部 part 由
-    同一份 `TRACKING_RESULTS_SCHEMA` 產出，schema 天然一致；混入異質 part 時
-    `write_batch` 會拋錯，那是想要的 fail loud。
-
-    **`N=1` 不特例跳過合併**：特例會讓兩條路徑的測試覆蓋分裂。代價是多一次整天檔的
-    讀寫，計入下面那行 log 的耗時。
-
-    **順序是先 `replace()` 成正式檔、再清 parts**。清理失敗只記 warning——正式檔已經
-    在位，這時中止只會讓一份完整的結果被判成失敗。
-
-    列順序與改動前不同（改動前是九路按到達順序交錯，現在是逐片相接、片內才交錯）。
-    下游 zone／line 都走 `group_by` 向量化，不依賴列順序；比對兩次跑批也一律先用
-    `(camera_id, timestamp)` 對齊同一格再逐值比
-    （見 `.claude/rules/tracking-results-reproducibility.md`）。
-
-    最後的 `rmtree` 會把 `.lock` 一起帶走，**這一步不同於認領時的清殘骸**：那時刪掉
-    鎖檔會讓另一個執行在新建的 inode 上取得鎖而兩邊都以為自己獨佔，這裡則是正式檔已經
-    在位、本次執行的工作已經結束，此後另一個執行接手重跑與循序跑兩次沒有差別。
-
-    Args:
-        results_path: 追蹤結果 parquet 的正式輸出路徑。
-        part_paths: 各片的 part 檔，依片編號排序。
-
-    Returns:
-        合併後的總列數。
-
-    Raises:
-        ValueError: `part_paths` 是空的。
-        RuntimeError: 任一支 part 檔不存在。正常情況下父進程的子進程檢查會先擋下崩掉
-            的那片，走不到這裡。
-    """
-    if not part_paths:
-        raise ValueError("沒有任何 part 檔可合併。")
-    missing = [p for p in part_paths if not p.exists()]
-    if missing:
-        raise RuntimeError(
-            f"合併時有 {len(missing)} 支 part 檔不存在："
-            f"{', '.join(str(p) for p in missing)}。"
-            "該片的追蹤進程沒有正常收尾，本次結果不完整，不寫出正式檔名。"
-        )
-    parts_dir = parts_dir_for(results_path)
-    merge_tmp = parts_dir / _MERGE_TMP_FILENAME
-    started = time.perf_counter()
+def _concat_parts(part_paths: list[Path], merge_tmp: Path) -> int:
+    """把幾支 part 逐批接成 `merge_tmp`，回傳總列數。"""
     total_rows = 0
     writer: pq.ParquetWriter | None = None
     try:
@@ -306,6 +283,71 @@ def merge_parts(results_path: Path, part_paths: list[Path]) -> int:
     finally:
         if writer is not None:
             writer.close()
+    return total_rows
+
+
+def merge_parts(
+    results_path: Path, part_paths: list[Path], head_part_paths: list[Path] | None = None
+) -> int:
+    """把各片的 part 檔合併成下游看的那一個 parquet，成功後清掉 parts 目錄。
+
+    **逐批串流搬運，不整支讀進記憶體**：一整天的追蹤明細在磁碟上約 2 GB（4500 萬列），
+    攤成 arrow table 是 4.9 GB——`pq.read_table` 會把它整份具體化，而 `TRACKER__SHARDS=1`
+    （量測用的對照組）就是一支 part 裝整天。改走 `iter_batches` 之後峰值只有一個 row
+    group（20 萬列、數十 MB）的量級，與天數規模無關，輸出的檔案內容不變。全部 part 由
+    同一份 `TRACKING_RESULTS_SCHEMA` 產出，schema 天然一致；混入異質 part 時
+    `write_batch` 會拋錯，那是想要的 fail loud。
+
+    **`N=1` 不特例跳過合併**：特例會讓兩條路徑的測試覆蓋分裂。代價是多一次整天檔的
+    讀寫，計入下面那行 log 的耗時。
+
+    有給 `head_part_paths` 時，先合併出 `head_boxes.parquet`、再合併追蹤結果：這次的
+    追蹤結果在位，就代表這次的人頭框也已經完整寫出。
+
+    **順序是先 `replace()` 成正式檔、再清 parts**。清理失敗只記 warning——正式檔已經
+    在位，這時中止只會讓一份完整的結果被判成失敗。
+
+    列順序與改動前不同（改動前是九路按到達順序交錯，現在是逐片相接、片內才交錯）。
+    下游 zone／line 都走 `group_by` 向量化，不依賴列順序；比對兩次跑批也一律先用
+    `(camera_id, timestamp)` 對齊同一格再逐值比
+    （見 `.claude/rules/tracking-results-reproducibility.md`）。
+
+    最後的 `rmtree` 會把 `.lock` 一起帶走，**這一步不同於認領時的清殘骸**：那時刪掉
+    鎖檔會讓另一個執行在新建的 inode 上取得鎖而兩邊都以為自己獨佔，這裡則是正式檔已經
+    在位、本次執行的工作已經結束，此後另一個執行接手重跑與循序跑兩次沒有差別。
+
+    Args:
+        results_path: 追蹤結果 parquet 的正式輸出路徑。
+        part_paths: 各片的 part 檔，依片編號排序。
+        head_part_paths: 各片的人頭框 part 檔；`None` 代表這次不存人頭框。
+
+    Returns:
+        追蹤結果合併後的總列數。
+
+    Raises:
+        ValueError: `part_paths` 是空的。
+        RuntimeError: 任一支 part 檔不存在。正常情況下父進程的子進程檢查會先擋下崩掉
+            的那片，走不到這裡。
+    """
+    if not part_paths:
+        raise ValueError("沒有任何 part 檔可合併。")
+    missing = [p for p in [*part_paths, *(head_part_paths or [])] if not p.exists()]
+    if missing:
+        raise RuntimeError(
+            f"合併時有 {len(missing)} 支 part 檔不存在："
+            f"{', '.join(str(p) for p in missing)}。"
+            "該片的追蹤進程沒有正常收尾，本次結果不完整，不寫出正式檔名。"
+        )
+    parts_dir = parts_dir_for(results_path)
+    if head_part_paths:
+        heads_path = head_boxes_path_for(results_path)
+        heads_tmp = parts_dir / _MERGE_HEADS_TMP_FILENAME
+        head_rows = _concat_parts(head_part_paths, heads_tmp)
+        heads_tmp.replace(heads_path)
+        logger.info("人頭框 part 檔已合併", path=str(heads_path), rows=head_rows)
+    merge_tmp = parts_dir / _MERGE_TMP_FILENAME
+    started = time.perf_counter()
+    total_rows = _concat_parts(part_paths, merge_tmp)
     merge_tmp.replace(results_path)
     logger.info(
         "part 檔已合併",

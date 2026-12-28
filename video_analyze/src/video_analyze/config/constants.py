@@ -14,6 +14,9 @@ OUTPUT_ROOT = Path("outputs")
 # 追蹤結果 parquet 的檔名。
 TRACKING_RESULTS_FILENAME = "tracking_results.parquet"
 
+# 人頭框 parquet 的檔名，與追蹤結果同一層；遮蔽影片的 `head_masking` 讀它（ADR-019）。
+HEAD_BOXES_FILENAME = "head_boxes.parquet"
+
 # 各追蹤進程的 part 檔所在目錄，與正式輸出同一層（`<date>/` 底下）。整天分片跑的期間
 # 才存在，合併完就刪掉；名字由正式檔名推導，兩者因此不可能各自漂移。
 TRACKING_RESULTS_PARTS_DIRNAME = Path(TRACKING_RESULTS_FILENAME).stem + ".parts"
@@ -28,6 +31,23 @@ PARTS_LOCK_FILENAME = ".lock"
 # 只驗證 id 存在於權重，換權重時這兩個常數要跟著對。
 HEAD_CLASS_ID = 0
 FBODY_CLASS_ID = 2
+
+# 一列一顆人頭；沒有人頭的格也有一列，座標與 conf 為 null。`head_masking` 不 import
+# 本包，另寫了一份欄名並在讀檔時檢查，改欄位時兩邊要一起改。
+HEAD_BOXES_SCHEMA = {
+    "camera_id": pl.Utf8,
+    # 片段檔名（例如 `060001.960Z.mkv`）：frame_id 是片段內序號、跨片段會重複
+    "segment": pl.Utf8,
+    "frame_id": pl.Int64,
+    # 原始解析度的像素，已裁進畫面；是偵測當下的框，沒有放大
+    "x1": pl.Float32,
+    "y1": pl.Float32,
+    "x2": pl.Float32,
+    "y2": pl.Float32,
+    "conf": pl.Float32,
+    "frame_width": pl.Int64,
+    "frame_height": pl.Int64,
+}
 
 TRACKING_RESULTS_SCHEMA = {
     "camera_id": pl.Utf8,
