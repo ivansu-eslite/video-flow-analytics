@@ -1,0 +1,49 @@
+[project]
+name = "head_masking"
+version = "0.1.0"
+description = "Mosaic people's heads in recorded video using boxes saved by video_analyze"
+readme = "README.md"
+requires-python = ">=3.12"
+# 與其他套件同版（影像處理與 parquet 讀取）。刻意不含 torch／ultralytics：人頭框直接用
+# video_analyze 存好的，沒有顯示卡的機器也裝得起來。
+dependencies = [
+    "av==18.1.0",
+    "numpy==2.5.0",
+    "opencv-python==4.13.0.92",
+    "polars==1.42.0",
+    "pyarrow==24.0.0",
+    "pydantic==2.13.4",
+    "pydantic-settings[toml]==2.14.2",
+    "pyyaml==6.0.3",
+    "vfa_config",
+    "vfa_observability",
+    "vfa_registry",
+]
+
+[tool.uv.sources]
+vfa_config = { workspace = true }
+vfa_observability = { workspace = true }
+vfa_registry = { workspace = true }
+
+[project.scripts]
+head_masking = "head_masking.main:main"
+
+[build-system]
+requires = ["uv_build>=0.11.14,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.15.20",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

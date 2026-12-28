@@ -383,7 +383,8 @@ bucket 呼叫。
 | 路徑 | 內容 |
 | --- | --- |
 | `outputs/{bucket_name}/{date}/tracking_results.parquet` | 追蹤明細 |
-| `outputs/{bucket_name}/{date}/tracking_results.parts/` | **只在跑到一半時存在**：各追蹤進程的 part 檔（`shard<k>.parquet`）與那一天的鎖檔（`.lock`）。跑完由主進程合併成上一列那個檔並整個刪掉；中途崩掉留下的由下一次執行認領時清掉 |
+| `outputs/{bucket_name}/{date}/head_boxes.parquet` | 每一格的人頭偵測框，給 [`head_masking`](../head_masking/README.md) 遮蔽影片用 |
+| `outputs/{bucket_name}/{date}/tracking_results.parts/` | **只在跑到一半時存在**：各追蹤進程的 part 檔（追蹤明細 `shard<k>.parquet`、人頭框 `heads<k>.parquet`）與那一天的鎖檔（`.lock`）。跑完由主進程合併成上一列那個檔並整個刪掉；中途崩掉留下的由下一次執行認領時清掉 |
 
 `tracking_results.parquet` 的**列順序是「逐片相接、片內才交錯」**，改
 `[tracker].shards` 就會變。下游 zone／line 都走 `group_by` 向量化、不依賴列順序；比對
@@ -418,6 +419,22 @@ tracker，同一個人會多出一條頭部軌跡），因此只能在本套件�
 候選時的選法見
 [ADR-009](../docs/adr/shared/009-head-based-foot-point.md)。
 
+`head_boxes.parquet` 一列一顆人頭，欄位：
+
+| 欄位 | 型別 | 說明 |
+| --- | --- | --- |
+| `camera_id` | str | `<location>_<camera_id>` |
+| `segment` | str | 片段檔名，例如 `060001.960Z.mkv` |
+| `frame_id` | int | 片段內幀序，要跟 `segment` 一起看才指得到唯一一格 |
+| `x1` / `y1` / `x2` / `y2` | float，可為 null | 偵測當下的人頭框（原始解析度的像素，已裁進畫面、沒有放大） |
+| `conf` | float，可為 null | 偵測信心 |
+| `frame_width` / `frame_height` | int | 該路的影像尺寸 |
+
+**沒有人頭的格也有一列**，座標與 `conf` 為 null，所以一支片段有幾格就有幾個相異的
+`frame_id`；遮蔽端靠這點分辨「沒有頭」與「沒分析到」。`[model].classes` 不含人頭時不產出
+這個檔，並刪掉同一天上次留下的。取捨見
+[ADR-019](../docs/adr/shared/019-head-boxes-and-masking.md)。
+
 ## 架構
 
 ### 模組結構
@@ -440,6 +457,7 @@ tracker，同一個人會多出一條頭部軌跡），因此只能在本套件�
 | `services/foot_point.py` | `FootPointEstimator`：head 框配對與落腳點推算，整格一次算完（判準算在 `[N, M]` 矩陣上，不逐框迴圈）；自行維護跨幀狀態（每條軌跡上次成功推算的偏移量，共用 head 的那些不存） |
 | `services/tracker.py` | 多路追蹤，每路各自獨立的 `BYTETracker` 實例 |
 | `services/tracking_results.py` | 追蹤明細累積與 parquet 寫出 |
+| `services/head_boxes.py` | 取出每一格的人頭框、換算回原始解析度並寫成 parquet |
 | `services/output_parts.py` | `tracking_results.parts/` 的全部知識：認領（`parts/.lock`）、清殘骸、片檔命名、fps 加權路由、合併 |
 | `services/fps_meter.py` | 處理 FPS 統計。**`detection_fps` 的口徑在 issue #147 換過**：流水化之後它累計的是 `submit` 與 `collect` 兩段 wall time 的合計，也就是「host 為偵測付出的時間」，被 host 工作蓋掉的那段 GPU 時間不算——log 欄位與格式不變，但數字不可與改動前直接相減，跨改動的比較看 `overall_fps` |
 | `services/frame_ring.py` | 共享記憶體環形緩衝 |
@@ -450,7 +468,7 @@ I/O 邊界（讀寫檔、子進程、影像解碼）依 argus 慣例一律放 `s
 頂層 adapter/io 層。log 用共用 lib `vfa_observability` 的 `StructuredLogger`
 （`from vfa_observability import StructuredLogger`），輸出單行 JSON。
 
-`camera_registry.yaml` 的 `CameraRegistry` / `CameraEntry` 由四包共用的
+`camera_registry.yaml` 的 `CameraRegistry` / `CameraEntry` 由五包共用的
 [libs/vfa_registry](../libs/vfa_registry) 提供（`from vfa_registry import load_registry`），
 以 workspace 成員引用。本包不呼叫 `parse_and_validate_zones`／`parse_and_validate_lines`，
 zone 與 line 幾何都不會被驗證。

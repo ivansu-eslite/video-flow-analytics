@@ -15,7 +15,7 @@ lib 清單來自 libs/ 目錄、兩者合起來要等於 workspace members，新
 自動納入而通過，該成員的 lint 與測試卻靜默不執行。
 
 執行方式見 CLAUDE.md 常用指令段——本測試只裝根 pyproject.toml 的 `docs-contract`
-相依群組（`--only-group`），不裝四包，避免為了跑文件檢查而裝上 video_analyze 的 torch
+相依群組（`--only-group`），不裝五包，避免為了跑文件檢查而裝上 video_analyze 的 torch
 依賴子樹；相依只有 pytest 與 pyyaml（後者用來解析 ci.yml，理由見 _ci_covered_members）
 與 ruff，版本都記在 uv.lock。
 
@@ -51,7 +51,7 @@ CI_GATE_NAME = "CI 總結果"
 def _packages_from_claude_md() -> list[str]:
     """CLAUDE.md lint 那行的 `<pkg> = a / b / c`。
 
-    順序有意義：測試檔數斷言寫成 `四包各 15／3／3／3`，兩處要對得上。從文件解析
+    順序有意義：測試檔數斷言寫成 `五包各 19／3／3／3／5`，兩處要對得上。從文件解析
     而非硬編碼，順序本身才有護欄——硬編碼的話，日後有人重排文件裡的順序，
     數字會靜默對錯套件。
     """
@@ -325,10 +325,10 @@ def test_adr_numbers_are_a_gapless_global_sequence():
 
 
 def test_claude_md_package_test_counts_match_reality():
-    """CLAUDE.md 常用指令段寫的四包測試檔數，依 `<pkg> = ...` 的順序對位。"""
+    """CLAUDE.md 常用指令段寫的五包測試檔數，依 `<pkg> = ...` 的順序對位。"""
     text = CLAUDE_MD.read_text(encoding="utf-8")
-    match = re.search(r"四包各 ([\d／]+) 支測試檔", text)
-    assert match, "CLAUDE.md 找不到「四包各 N／N／N／N 支測試檔」的字樣"
+    match = re.search(r"五包各 ([\d／]+) 支測試檔", text)
+    assert match, "CLAUDE.md 找不到「五包各 N／N／N／N／N 支測試檔」的字樣"
     claimed = [int(n) for n in match.group(1).split("／")]
     assert len(claimed) == len(PACKAGES), (
         f"宣稱的數字有 {len(claimed)} 個，`<pkg> = ...` 列了 {len(PACKAGES)} 個套件"
