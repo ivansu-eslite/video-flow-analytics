@@ -25,19 +25,19 @@ def test_shipped_config_matches_the_defaults():
     assert MaskConfig(**toml["mask"]) == MaskConfig()
 
 
-@pytest.mark.parametrize("bad", [{"device": "cuda"}, {"workers": 0}, {"grid": 6}])
+@pytest.mark.parametrize("bad", [{"workers": 0}, {"device": "cpu"}, {"grid": 6}])
 def test_invalid_values_are_rejected(bad):
     with pytest.raises(ValidationError):
         MaskConfig(**bad)
 
 
 def test_environment_variables_override_the_file(monkeypatch):
-    monkeypatch.setenv("MASK__DEVICE", "cpu")
+    monkeypatch.setenv("MASK__WORKERS", "7")
     monkeypatch.setenv("INPUT__CAMERA_IDS", '["cam001"]')
 
     config = AppConfig()
 
-    assert config.mask.device == "cpu"
+    assert config.mask.workers == 7
     assert config.input.camera_ids == ["cam001"]
 
 

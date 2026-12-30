@@ -16,7 +16,7 @@
 | [`zone_mapping/`](zone_mapping/README.md) | 把追蹤明細對映到區域幾何，轉成每時段每區域事件統計 | 純 CPU 向量化 | `map_zones_daily` | [README](zone_mapping/README.md) |
 | [`line_counting/`](line_counting/README.md) | 把追蹤明細對映到計數線幾何，轉成每時段每計數線的方向性進出人數 | 純 CPU 向量化 | `count_lines_daily` | [README](line_counting/README.md) |
 | [`flow_report/`](flow_report/README.md) | 跨期間彙總分析，持續寫入單一 Excel 報表供 BI 工具接手 | 純 CPU | `export_report_daily` | [README](flow_report/README.md) |
-| [`head_masking/`](head_masking/README.md) | 用偵測時存下的人頭框，把影片裡的人頭打上馬賽克 | 讀片與壓縮用 GPU 或 CPU，馬賽克用 CPU | `mask_daily` | [README](head_masking/README.md) |
+| [`head_masking/`](head_masking/README.md) | 用偵測時存下的人頭框，把影片裡的人頭打上馬賽克 | NVIDIA 顯示卡（讀片、畫馬賽克、壓縮） | `mask_daily` | [README](head_masking/README.md) |
 
 `zone_mapping` 與 `line_counting` 的輸入相同，都以落腳點做純 CPU 向量化判定，差別在
 幾何：zone 判「落腳點是否落在多邊形內」（區域佔用），line 判「落腳點是否跨越計數線及其
@@ -91,7 +91,7 @@ flowchart LR
 | 執行環境 | Python `>= 3.12`（`.python-version` 釘 `3.12`） |
 | 套件管理 | [uv](https://docs.astral.sh/uv/)（安裝與執行皆透過 uv；單一 root `uv.lock`） |
 | GPU | `video_analyze` **必要**：正式推論路徑是 TensorRT FP16 引擎（[ADR-011](docs/adr/video_analyze/011-single-inference-backend.md)），引擎綁 GPU 也綁架構（`_sm75` 的引擎只能在 Turing 上跑），沒有 CPU fallback，且引擎要用 `video_analyze/tools/build_engine.py` 在**目標卡上**自行建置；`zone_mapping`／`line_counting`／`flow_report` 為純 CPU |
-| GPU（選用） | `head_masking` 的讀片與壓縮可用 NVIDIA 顯示卡，沒有也能用 CPU 跑 |
+| GPU（`head_masking`） | **必要**：讀片、畫馬賽克與壓縮都在 NVIDIA 顯示卡上做，沒有 CPU 版；驅動要 580 版以上 |
 | 系統相依 | FFmpeg / 影像編解碼器（PyAV 解 `mkv` 等格式）；`lap` 為 C 擴充，環境無對應 wheel 時需要編譯工具鏈 |
 
 各套件的執行期依賴與模型權重說明見各自 README；五包的推理堆疊與輸出格式相關套件版本
@@ -273,7 +273,7 @@ cameras:
 | [016](docs/adr/zone_mapping/016-zone-dwell-threshold.md) | `zone_mapping` | `zone_counts.parquet` 新增停留人次 `dwell_events`，記錄判定基礎為何接在生的 `in_zone` 上（與 `unique_visitors` 同源、與 `entries` 同型）、加一道「該段要真的深入區內」的對照組為何被量測結果否決（X=20 s 只差 3.6%，且被排除的段深入 27–42 px）、容忍窗的有效上界為何就是漏偵測空洞的上界 `track_buffer / fps`（實測 2.133 s；預設 3.0 高於它，理由是 T 在 1.5–5.0 秒之間事件數只動 12%、3.0 落在平坦區），以及取樣間隔的 fail-loud 為何必須用 per-track 而非 camera-wide 的統計量（同格多人會把中位數壓成 0，檢查在最需要它的忙碌攝影機上失效） |
 | [017](docs/adr/flow_report/017-zone-dwell-sheet.md) | `flow_report` | 報表新增「各區域停留人次」分頁承接 `dwell_events`，記錄為何不放寬 `[report].metric`（三種口徑共用同一個中文表頭「人流量」）、為何不加欄到既有分頁（既有 `report.xlsx` 的表頭永遠不會被更新，6 欄的列會靜默 append 到 5 欄表頭底下）、缺 `dwell_events` 欄的舊 parquet 為何整份 fail loud 而不是跳過該頁（0 與缺資料在報表裡長得一樣）、為何不加停留尖峰頁（母體常是個位數），以及報表為何刻意不標門檻秒數 |
 | [018](docs/adr/video_analyze/018-engine-filename-build-identity.md) | `video_analyze` | 引擎產物名改為 `<權重 stem>_sm<SM>_<引擎內容 sha256 前 8 碼>.engine`，記錄 `_sm<SM>` 為何只擋到一半（同權重同卡重建的兩顆引擎檔頭只差一個 `date` 時間戳，附本機三顆 sm75 與兩顆 sm120 引擎的實測 sha256）、為何否決建置時間戳（覆核不了）與建置參數摘要（同參數重建照樣同名）、正式檔名為何要移到驗收通過之後才算（內容 hash 要有檔案才算得出來，暫存名改由 `engine_basename` 直接組），以及載入端為何刻意不驗檔名與內容相符 |
-| [019](docs/adr/shared/019-head-boxes-and-masking.md) | shared | 人頭框另存 `head_boxes.parquet`、由 `head_masking` 遮蔽影片，記錄為何空格也留列、遮法為何寫死、馬賽克為何用 CPU 畫、為何資料不齊就不出片 |
+| [019](docs/adr/shared/019-head-boxes-and-masking.md) | shared | 人頭框另存 `head_boxes.parquet`、由 `head_masking` 遮蔽影片，記錄為何空格也留列、遮法為何寫死、為何只支援 NVIDIA 顯示卡、為何資料不齊就不出片 |
 
 
 **取號規則**：編號是全域流水號，與子目錄無關；新增 ADR 一律取上表的下一號，不在各子目錄

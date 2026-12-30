@@ -1,33 +1,32 @@
-"""讀片與壓縮：NVIDIA 顯示卡與 CPU 兩條路，以及開工時選哪一條。
+"""用 NVIDIA 顯示卡讀片與壓縮，以及開工前確認顯示卡能用。
 
-兩條路交出來的都是主記憶體裡的 numpy 影格，馬賽克因此只需要一份程式。
+影格從解碼到壓縮都留在顯示卡上：4K 一格約 12 MB，搬回主記憶體再搬回去，比畫馬賽克本身
+還久。
 """
 
 import multiprocessing as mp
 from collections.abc import Callable, Iterator
 from fractions import Fraction
 from pathlib import Path
-from typing import Literal, NamedTuple
 
 import av
 import numpy as np
 from av.codec.hwaccel import HWAccel
+from av.video.frame import VideoFrame
 from vfa_observability import StructuredLogger
+
+from head_masking.services.mosaic import Mosaic
 
 logger = StructuredLogger(component="video_io")
 
-Device = Literal["gpu", "cpu"]
-
-# 顯示卡解出來的是 nv12，CPU 解出來的是 yuv420p；編碼器吃同一種，不必再轉換。
-PIXEL_FORMAT: dict[str, str] = {"gpu": "nv12", "cpu": "yuv420p"}
-_ENCODER = {"gpu": "hevc_nvenc", "cpu": "libx265"}
-_ENCODER_OPTIONS = {
-    "gpu": {"preset": "p4", "rc": "vbr"},
-    # CPU 上壓縮是最慢的一段，用最快的預設。frame-threads=1（一次只壓一格）不能拿掉：
-    # 預設的多格並行在小畫面上會偶發卡死或當掉（卡在 libx265 內部），卡死時沒有任何
-    # 訊息；改成 1 之後實測速度差不多，因為同一格內仍會用到所有核心
-    "cpu": {"preset": "ultrafast", "x265-params": "log-level=error:frame-threads=1"},
-}
+# 不准偷偷退回 CPU 解碼：速度差好幾倍，而且沒有任何訊號。is_hw_owned：影格留在顯示卡上
+_HWACCEL = {"device_type": "cuda", "allow_software_fallback": False, "is_hw_owned": True}
+# 解出來的影格（放在哪裡、像素怎麼排）；10-bit 等其他排法 mosaic.cu 不會畫
+_DECODED_FORMAT = ("cuda", "nv12")
+_ENCODER = "hevc_nvenc"
+_ENCODER_FORMAT = "cuda"
+# p1 是最快的一級。壓縮是最花時間的一段；碼率相同時，畫質比 p4 低約 0.3 dB
+_ENCODER_OPTIONS = {"preset": "p1", "rc": "vbr"}
 # 輸出先寫成 `.tmp`，容器格式不能靠檔名猜
 _CONTAINER_FORMAT = {"mkv": "matroska"}
 _BT709 = 1
@@ -37,28 +36,16 @@ _LIMITED_RANGE = 1
 _PROBE_TIMEOUT_SECONDS = 120
 
 
-class Frame(NamedTuple):
-    """一格畫面：`image` 是 `(h*3/2, w)` 的 YUV 陣列，`pts` 沿用原片。"""
-
-    image: np.ndarray
-    pts: int
-
-
 class SourceVideo:
     """開啟一支原片並逐格解碼。"""
 
-    def __init__(self, path: Path, device: Device):
+    def __init__(self, path: Path):
         self._path = path
-        self._device = device
-        # 指定顯示卡就不准偷偷退回 CPU：速度會差好幾倍，而且沒有任何訊號
-        hwaccel = HWAccel("cuda", allow_software_fallback=False) if device == "gpu" else None
-        self._container = av.open(str(path), hwaccel=hwaccel)
+        self._container = av.open(str(path), hwaccel=HWAccel(**_HWACCEL) if _HWACCEL else None)
         if not self._container.streams.video:
             self._container.close()
             raise ValueError(f"{path} 不含視訊串流。")
         self._stream = self._container.streams.video[0]
-        if device == "cpu":
-            self._stream.thread_type = "AUTO"
         self.width: int = self._stream.codec_context.width
         self.height: int = self._stream.codec_context.height
         self.time_base: Fraction = self._stream.time_base
@@ -66,27 +53,26 @@ class SourceVideo:
         # 串流本身通常沒標碼率，取容器的值（檔案大小除以長度）
         self.bit_rate: int = self._container.bit_rate
 
-    def frames(self) -> Iterator[Frame]:
-        """逐格交出畫面的複本。
+    def frames(self) -> Iterator[VideoFrame]:
+        """逐格交出畫面，可以就地改。
 
-        一定要是複本：CPU 解出來的影格同時是解碼器的參考影格，就地改會讓後面的格帶著
-        馬賽克的殘影。`to_ndarray()` 會複製。
+        顯示卡解出來的影格是解碼器另外複製的一份，不是它拿來解後面幾格的參考影格，改了
+        不會影響後面。
 
         Raises:
-            ValueError: 像素格式或尺寸中途改變、影格沒有時間戳。
+            ValueError: 像素格式或尺寸不對或中途改變、影格沒有時間戳。
         """
-        expected = PIXEL_FORMAT[self._device]
         for index, frame in enumerate(self._container.decode(self._stream)):
-            if frame.format.name != expected:
+            found = (frame.format.name, frame.sw_format and frame.sw_format.name)
+            if found != _DECODED_FORMAT:
                 raise ValueError(
-                    f"{self._path} 第 {index} 格的像素格式是 {frame.format.name}，"
-                    f"只處理 {expected}。"
+                    f"{self._path} 第 {index} 格的像素格式是 {found}，只處理 {_DECODED_FORMAT}。"
                 )
             if (frame.width, frame.height) != (self.width, self.height):
                 raise ValueError(f"{self._path} 第 {index} 格的畫面尺寸中途改變。")
             if frame.pts is None:
                 raise ValueError(f"{self._path} 第 {index} 格沒有時間戳。")
-            yield Frame(frame.to_ndarray(), frame.pts)
+            yield frame
 
     def close(self) -> None:
         self._container.close()
@@ -95,28 +81,21 @@ class SourceVideo:
 class MaskedVideoWriter:
     """把遮好的影格壓成 H.265，時間戳與碼率比照原片；不寫入聲音。"""
 
-    def __init__(self, path: Path, container_ext: str, source: SourceVideo, device: Device):
+    def __init__(self, path: Path, container_ext: str, source: SourceVideo):
         if not source.bit_rate:
             raise ValueError("讀不到原片的碼率，無法決定輸出要壓到多大。")
         if not source.rate:
             raise ValueError("讀不到原片的每秒格數。")
-        self._pixel_format = PIXEL_FORMAT[device]
-        self._time_base = source.time_base
         self._container = av.open(
             str(path), "w", format=_CONTAINER_FORMAT.get(container_ext, container_ext)
         )
-        self._stream = self._container.add_stream(_ENCODER[device], rate=source.rate)
-        _configure_encoder(
-            self._stream.codec_context, source.width, source.height, source.time_base, device
-        )
+        self._stream = self._container.add_stream(_ENCODER, rate=source.rate)
+        _configure_encoder(self._stream.codec_context, source)
         self._stream.time_base = source.time_base
         self._stream.bit_rate = source.bit_rate
 
-    def write(self, frame: Frame) -> None:
-        image = av.VideoFrame.from_ndarray(frame.image, format=self._pixel_format)
-        image.pts = frame.pts
-        image.time_base = self._time_base
-        self._container.mux(self._stream.encode(image))
+    def write(self, frame: VideoFrame) -> None:
+        self._container.mux(self._stream.encode(_without_type(frame)))
 
     def close(self) -> None:
         """送出編碼器裡剩下的影格並收尾。"""
@@ -128,12 +107,12 @@ class MaskedVideoWriter:
         self._container.close()
 
 
-def _configure_encoder(context, width: int, height: int, time_base, device: Device) -> None:
-    context.width = width
-    context.height = height
-    context.pix_fmt = PIXEL_FORMAT[device]
-    context.time_base = time_base
-    context.options = dict(_ENCODER_OPTIONS[device])
+def _configure_encoder(context, source: SourceVideo) -> None:
+    context.width = source.width
+    context.height = source.height
+    context.pix_fmt = _ENCODER_FORMAT
+    context.time_base = source.time_base
+    context.options = dict(_ENCODER_OPTIONS)
     # 有 B 影格時第一格的解碼時間是負的，容器會把整支影片的時間往後平移
     context.max_b_frames = 0
     # 攝影機把色彩標籤寫成 gbr，播放器照著解會整片變色；像素值本身是 bt709，只改標籤
@@ -143,20 +122,30 @@ def _configure_encoder(context, width: int, height: int, time_base, device: Devi
     context.color_range = _LIMITED_RANGE
 
 
+def _without_type(frame: VideoFrame) -> VideoFrame:
+    """清掉影格在原片裡的類型（I／P）；留著的話，編碼器會被迫照原片的位置壓。"""
+    frame.pict_type = 0
+    return frame
+
+
 def _probe_gpu(path: Path) -> None:
-    """用顯示卡解一格、壓一格；任何一步不行就拋錯。"""
-    source = SourceVideo(path, "gpu")
+    """用顯示卡解一格、畫一個馬賽克、壓一格；任何一步不行就記下原因、以非 0 結束。"""
     try:
-        first = next(source.frames())
-        encoder = av.CodecContext.create(_ENCODER["gpu"], "w")
-        _configure_encoder(encoder, source.width, source.height, source.time_base, "gpu")
-        encoder.framerate = source.rate
-        image = av.VideoFrame.from_ndarray(first.image, format=PIXEL_FORMAT["gpu"])
-        image.pts, image.time_base = first.pts, source.time_base
-        encoder.encode(image)
-        encoder.encode(None)
-    finally:
-        source.close()
+        source = SourceVideo(path)
+        try:
+            frame = next(source.frames())
+            whole = np.array([[0, 0, source.width, source.height]])
+            Mosaic([whole], source.width, source.height).apply(0, frame)
+            encoder = av.CodecContext.create(_ENCODER, "w")
+            _configure_encoder(encoder, source)
+            encoder.framerate = source.rate
+            encoder.encode(_without_type(frame))
+            encoder.encode(None)
+        finally:
+            source.close()
+    except Exception as exc:
+        logger.error("試用顯示卡失敗", path=str(path), error=f"{type(exc).__name__}: {exc}")
+        raise SystemExit(1) from None
 
 
 def gpu_works(path: Path) -> bool:
@@ -165,54 +154,44 @@ def gpu_works(path: Path) -> bool:
     process.start()
     process.join(_PROBE_TIMEOUT_SECONDS)
     if process.is_alive():
-        logger.warning("試用顯示卡逾時", seconds=_PROBE_TIMEOUT_SECONDS)
+        logger.error("試用顯示卡逾時", seconds=_PROBE_TIMEOUT_SECONDS)
         process.kill()
         process.join()
     return process.exitcode == 0
 
 
 def _readable(path: Path) -> bool:
-    """用 CPU 解得出第一格。"""
+    """不靠顯示卡也解得出第一格。"""
     try:
-        source = SourceVideo(path, "cpu")
-        try:
-            return next(source.frames(), None) is not None
-        finally:
-            source.close()
-    except (av.FFmpegError, RuntimeError, ValueError) as exc:
-        logger.warning("影片讀不出來", path=str(path), error=f"{type(exc).__name__}: {exc}")
-        return False
+        with av.open(str(path)) as container:
+            if container.streams.video and next(container.decode(video=0), None) is not None:
+                return True
+        reason = "沒有畫面"
+    except av.FFmpegError as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+    logger.warning("影片讀不出來", path=str(path), error=reason)
+    return False
 
 
-def choose_device(
-    setting: str, samples: list[Path], probe: Callable[[Path], bool] = gpu_works
-) -> Device:
-    """決定整批用顯示卡還是 CPU，之後不再改。
+def require_gpu(samples: list[Path], probe: Callable[[Path], bool] = gpu_works) -> None:
+    """開工前確認顯示卡能讀片、畫馬賽克、壓縮。
 
-    拿來試的是第一支**用 CPU 讀得出來**的影片：直接拿第一支的話，它剛好是壞檔時會被
-    誤認成顯示卡不能用，整天改用慢好幾倍的 CPU。
+    拿來試的是第一支**不靠顯示卡也讀得出來**的影片：直接拿第一支的話，它剛好是壞檔時會被
+    誤認成顯示卡不能用，整天都做不了。
 
     Args:
-        setting: `[mask].device`。
         samples: 今天要處理的影片。
         probe: 試顯示卡的函式，測試時替換。
 
     Raises:
-        RuntimeError: 指定 `"gpu"` 卻開不起來。
+        RuntimeError: 顯示卡不能用。
     """
-    if setting == "cpu":
-        return "cpu"
     sample = next((path for path in samples if _readable(path)), None)
     if sample is None:
-        # 問題在影片、不在顯示卡；照設定往下走，每一支各自回報失敗
+        # 問題在影片、不在顯示卡；往下走，每一支各自回報失敗
         logger.error("沒有任何一支影片讀得出來，無法試用顯示卡")
-        return "gpu" if setting == "gpu" else "cpu"
-    if probe(sample):
-        return "gpu"
-    if setting == "gpu":
+    elif not probe(sample):
         raise RuntimeError(
-            "[mask].device 指定要用顯示卡，但讀片或壓縮開不起來（原因見上方訊息）。"
-            "要改用 CPU 請把 device 設成 \"cpu\" 或 \"auto\"。"
+            "顯示卡不能用（原因見上方訊息），這一天沒有開始遮蔽。head_masking 只支援"
+            " NVIDIA 顯示卡，沒有 CPU 版。"
         )
-    logger.warning("顯示卡不能用，這一批改用 CPU，速度會慢很多")
-    return "cpu"

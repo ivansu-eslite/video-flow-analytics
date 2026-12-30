@@ -1,35 +1,27 @@
 """把一支影片遮好：解碼 → 畫馬賽克 → 壓縮，三段各一條執行緒。
 
-PyAV 與 OpenCV 執行時會放開 GIL，三段因此真的能同時跑。
+畫面全程留在顯示卡上，三段之間傳的只是指向它的影格。PyAV 與 CuPy 等顯示卡時會放開 GIL，
+三段因此真的能同時跑。
 """
 
 import signal
 import threading
 import time
-from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
 
-import cv2
 from vfa_observability import StructuredLogger
 
-from head_masking.config.constants import HISTORY_FRAMES
 from head_masking.services.head_boxes import HeadBoxesError, SegmentHeads, load_segment_heads
-from head_masking.services.mosaic import mask_frame, split_planes
-from head_masking.services.video_io import (
-    PIXEL_FORMAT,
-    Device,
-    Frame,
-    MaskedVideoWriter,
-    SourceVideo,
-)
+from head_masking.services.mosaic import Mosaic, plan_rects
+from head_masking.services.video_io import MaskedVideoWriter, SourceVideo
 
 logger = StructuredLogger(component="mask_segment")
 
-# 兩段之間最多堆幾格：4K 一格約 12 MB，太多會吃光記憶體
-_QUEUE_FRAMES = 8
+# 兩段之間最多堆幾格：4K 一格約 12 MB，太多會吃光顯示卡的記憶體
+_QUEUE_FRAMES = 4
 _POLL_SECONDS = 0.2
 _END = None
 
@@ -44,7 +36,6 @@ class SegmentJob:
         tmp: 做到一半時寫的檔，成功才改名成 `output`。
         head_boxes: 當天的 `head_boxes.parquet`。
         camera_id: 攝影機的 `stream_dirname`。
-        device: `"gpu"` 或 `"cpu"`。
     """
 
     source: Path
@@ -52,7 +43,6 @@ class SegmentJob:
     tmp: Path
     head_boxes: Path
     camera_id: str
-    device: Device
 
 
 class InputsReplacedError(RuntimeError):
@@ -119,14 +109,16 @@ class _Pipeline:
 
 
 def _transcode(
-    job: SegmentJob, source: SourceVideo, writer: MaskedVideoWriter, heads: SegmentHeads
+    source: SourceVideo, writer: MaskedVideoWriter, heads: SegmentHeads
 ) -> tuple[int, dict[str, float]]:
     """跑完三段，回傳寫出的格數與各段實際花掉的秒數。"""
     pipeline = _Pipeline()
     decoded: Queue = Queue(_QUEUE_FRAMES)
     masked: Queue = Queue(_QUEUE_FRAMES)
     expected = len(heads.per_frame)
-    pixel_format = PIXEL_FORMAT[job.device]
+    mosaic = Mosaic(
+        plan_rects(heads.per_frame, heads.width, heads.height), heads.width, heads.height
+    )
     written = 0
 
     def timed(name, call, *args):
@@ -142,19 +134,15 @@ def _transcode(
         pipeline.put(decoded, _END)
 
     def mask() -> None:
-        # 每支影片從空的開始：相鄰兩支之間可能有空檔，前一支的位置不可靠
-        history: deque = deque(maxlen=HISTORY_FRAMES + 1)
         for index, frame in enumerate(pipeline.drain(decoded)):
             if index >= expected:
                 raise HeadBoxesError(f"影片比人頭框多：第 {index} 格沒有紀錄（共 {expected} 格）。")
-            history.append(heads.per_frame[index])
-            timed("mask", mask_frame, split_planes(frame.image, pixel_format), history)
+            timed("mask", mosaic.apply, index, frame)
             pipeline.put(masked, frame)
         pipeline.put(masked, _END)
 
     def encode() -> None:
         nonlocal written
-        frame: Frame
         for frame in pipeline.drain(masked):
             timed("encode", writer.write, frame)
             written += 1
@@ -178,13 +166,11 @@ def mask_segment(job: SegmentJob) -> int:
         HeadBoxesError: 人頭框沒有這支影片，或格數、尺寸不符。
         InputsReplacedError: 途中有人換掉人頭框或原片。
     """
-    # 每顆頭只有幾萬個像素，OpenCV 自己再開執行緒只會互搶
-    cv2.setNumThreads(1)
     started = time.perf_counter()
     try:
         inputs = _identity(job.head_boxes, job.source)
         heads = load_segment_heads(job.head_boxes, job.camera_id, job.source.name)
-        source = SourceVideo(job.source, job.device)
+        source = SourceVideo(job.source)
         try:
             if (source.width, source.height) != (heads.width, heads.height):
                 raise HeadBoxesError(
@@ -192,11 +178,9 @@ def mask_segment(job: SegmentJob) -> int:
                     f" {heads.width}×{heads.height}，位置對不上。"
                 )
             job.tmp.parent.mkdir(parents=True, exist_ok=True)
-            writer = MaskedVideoWriter(
-                job.tmp, job.source.suffix.removeprefix("."), source, job.device
-            )
+            writer = MaskedVideoWriter(job.tmp, job.source.suffix.removeprefix("."), source)
             try:
-                written, busy = _transcode(job, source, writer, heads)
+                written, busy = _transcode(source, writer, heads)
             except BaseException:
                 writer.abort()
                 raise
@@ -220,7 +204,6 @@ def mask_segment(job: SegmentJob) -> int:
         "影片已遮好",
         camera_id=job.camera_id,
         segment=job.source.name,
-        device=job.device,
         frames=written,
         elapsed_seconds=round(elapsed, 1),
         ms_per_frame=round(elapsed / written * 1000, 2),

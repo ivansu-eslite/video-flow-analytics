@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 成員套件組成：`video_analyze/`（YOLO+ByteTrack 偵測與多路追蹤，GPU、多進程、重）、
 `zone_mapping/`（zone 區域佔用人流統計，純 CPU 向量化）、`line_counting/`（方向性計數線
 進出人數統計，純 CPU 向量化）、`flow_report/`（彙總成跨日累加的 Excel，純 CPU）、
-`head_masking/`（把影片裡的人頭打上馬賽克，讀片與壓縮可用 GPU 或 CPU）。每個成員
+`head_masking/`（把影片裡的人頭打上馬賽克，全程在 NVIDIA 顯示卡上做、沒有 CPU 版）。每個成員
 各帶自己的 `pyproject.toml`／`config.toml`／`src/`／`tests/`，彼此無跨資料夾 import；共用碼
 放在 `libs/`（見 [.claude/rules/shared-code.md](.claude/rules/shared-code.md)），以
 `{ workspace = true }` 引用；單一 root `uv.lock`／`.venv`。
@@ -47,7 +47,7 @@ uv run --package flow_report   flow_report         # 報表彙總 → report.xls
 uv run --package head_masking  head_masking        # 人頭打馬賽克 → masked/（讀 head_boxes.parquet 與原片）
 
 uv run --directory <pkg> ruff check .              # lint；<pkg> = video_analyze / zone_mapping / line_counting / flow_report / head_masking
-uv run --directory <pkg> pytest                    # 測試（五包各 19／3／3／3／5 支測試檔）
+uv run --directory <pkg> pytest                    # 測試（五包各 19／3／3／3／6 支測試檔）
 
 uv run --directory libs/vfa_registry pytest        # 共用 lib 的測試（4 支）自成一套，不在五包底下
 uv run --directory libs/vfa_registry ruff check .
@@ -59,12 +59,15 @@ uv run --directory libs/vfa_config ruff check .
 uv run --only-group docs-contract pytest tests/    # 根層測試（文件契約、CI 釘版、測試名單比對）
 uv run --only-group docs-contract ruff check tests/ .github/scripts/
 
+uv run --directory head_masking pytest -m gpu      # 真的用顯示卡畫馬賽克與壓縮，CI 不跑；改到遮蔽時手動跑
+
 .github/scripts/run_all_tests.py                   # 上面的測試一次全跑完；不用顯卡，要顯卡的會跳過
 ```
 
 **torch 隔離**：workspace 為單一 `.venv`，但 `uv sync --package <pkg>` 只裝該包依賴子樹
 （`flow_report`／`zone_mapping`／`line_counting`／`head_masking` 不含 torch）；`uv sync --all-packages` 才裝含
-torch 的完整環境。部署時各容器以 `uv sync --package <pkg>` 維持 CPU-only 隔離。
+torch 的完整環境。部署時 `flow_report`／`zone_mapping`／`line_counting` 的容器以
+`uv sync --package <pkg>` 維持 CPU-only 隔離；`head_masking` 要用顯示卡，會裝 CuPy。
 
 **pytest／ruff 用 `--directory`（切換 cwd）而非 `--package`**：`--package` 不改變 cwd，
 `pytest` 會從 repo 根遞迴收集到所有套件的測試而撞名衝突（`tests/test_config.py` 等檔名
@@ -115,7 +118,7 @@ CI 的「測試一支不能少」那關會拿 PR 這一輪的測試名單，跟�
 - 五包版本 pin 成彼此一致（`torch`/`ultralytics`/`numpy`/`opencv` 等推理堆疊、
   `polars`/`pyarrow`/`openpyxl` 等輸出格式相關套件），避免函式庫版本漂移造成非邏輯性的
   輸出差異；`line_counting` 的 `numpy`/`polars`/`pyarrow`/`pydantic`/`pyyaml` 與 `zone_mapping`
-  pin 成同版，`head_masking` 的 `av`/`opencv-python` 與 `video_analyze` pin 成同版，`libs/` 底下三個 lib 的 `pydantic`／`pyyaml` 也在此範圍內。單一 root `uv.lock`
+  pin 成同版，`head_masking` 的 `av` 與 `video_analyze` pin 成同版，`libs/` 底下三個 lib 的 `pydantic`／`pyyaml` 也在此範圍內。單一 root `uv.lock`
   下版本一致由 `uv lock` 自動把關——`==` pin 彼此衝突會直接讓 `uv lock` 解析失敗；新增或
   升級依賴時留意是否需要五包同步。
 - 根 `pyproject.toml` 的 `[tool.uv]` 設 `exclude-newer = "7 days"`：發佈未滿 7 天的版本

@@ -19,13 +19,14 @@ def pts_of(index: int) -> int:
     return index // len(PTS_STEPS) * 300 + PTS_STEPS[index % len(PTS_STEPS)]
 
 
-def write_video(path: Path, frames: int, seed: int = 0) -> None:
+def write_video(path: Path, frames: int, seed: int = 0, size=(WIDTH, HEIGHT)) -> None:
     """一支 H.265 小影片，每格是不同的雜訊。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
+    width, height = size
     with av.open(str(path), "w", format="matroska") as container:
         stream = container.add_stream("libx265", rate=15)
-        stream.width, stream.height, stream.pix_fmt = WIDTH, HEIGHT, "yuv420p"
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
         stream.time_base = stream.codec_context.time_base = Fraction(1, 1000)
         stream.codec_context.max_b_frames = 0
         # frame-threads=1：預設的多格並行在這麼小的畫面上會偶發卡死
@@ -34,7 +35,7 @@ def write_video(path: Path, frames: int, seed: int = 0) -> None:
             "x265-params": "log-level=error:frame-threads=1",
         }
         for index in range(frames):
-            image = rng.integers(16, 235, (HEIGHT * 3 // 2, WIDTH), dtype=np.uint8)
+            image = rng.integers(16, 235, (height * 3 // 2, width), dtype=np.uint8)
             frame = av.VideoFrame.from_ndarray(image, format="yuv420p")
             frame.pts, frame.time_base = pts_of(index), Fraction(1, 1000)
             container.mux(stream.encode(frame))
@@ -42,13 +43,17 @@ def write_video(path: Path, frames: int, seed: int = 0) -> None:
 
 
 def head_rows(
-    camera: str, segment: str, frames: int, boxes: dict[int, list[tuple]] | None = None
+    camera: str,
+    segment: str,
+    frames: int,
+    boxes: dict[int, list[tuple]] | None = None,
+    size=(WIDTH, HEIGHT),
 ) -> list[tuple]:
     """`boxes` 是「第幾格 → 人頭框清單」；沒列到的格留一列 null。"""
     rows = []
     for index in range(frames):
         for box in (boxes or {}).get(index) or [(None,) * 4]:
-            rows.append((camera, segment, index, *box, 0.9, WIDTH, HEIGHT))
+            rows.append((camera, segment, index, *box, 0.9, *size))
     return rows
 
 

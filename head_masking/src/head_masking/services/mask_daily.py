@@ -28,7 +28,7 @@ from head_masking.config.constants import (
 from head_masking.services.head_boxes import recorded_segments, require_columns
 from head_masking.services.mask_segment import SegmentJob, run_segment_job
 from head_masking.services.segments import list_segments
-from head_masking.services.video_io import choose_device
+from head_masking.services.video_io import gpu_works, require_gpu
 
 logger = StructuredLogger(component="mask_daily")
 
@@ -123,9 +123,9 @@ def mask_daily(
     date: datetime.date,
     bucket_dir: str,
     camera_ids: list[str] | None = None,
-    device: str = "auto",
-    workers: int = 2,
+    workers: int = 4,
     run_job: Callable[[SegmentJob], None] = run_segment_job,
+    probe: Callable[[Path], bool] = gpu_works,
 ) -> MaskResult:
     """把某一天的影片遮好，放在 `outputs/<bucket>/<日期>/masked/`。
 
@@ -133,9 +133,9 @@ def mask_daily(
         date: 要處理的日期。
         bucket_dir: 原片所在的 bucket 根目錄。
         camera_ids: 要處理的攝影機；`None` 或空清單代表全部。
-        device: `"auto"`、`"gpu"` 或 `"cpu"`，見 `choose_device`。
         workers: 同時處理幾支影片。
         run_job: 子進程要執行的函式，測試時替換。
+        probe: 試顯示卡能不能用的函式，測試時替換。
 
     Returns:
         做好、跳過與失敗的清單。個別影片失敗不會拋錯，其他支照做。
@@ -143,7 +143,7 @@ def mask_daily(
     Raises:
         FileNotFoundError: 這一天沒有人頭框檔。
         ValueError: 人頭框檔缺欄，或有攝影機這一天沒有任何影片。
-        RuntimeError: 同一天已有另一個執行，或指定用顯示卡卻開不起來。
+        RuntimeError: 同一天已有另一個執行，或顯示卡不能用。
     """
     bucket_path = Path(bucket_dir)
     registry = load_registry(bucket_path)
@@ -175,7 +175,6 @@ def mask_daily(
                 tmp=output.with_name(f"{output.name}.{os.getpid()}{TMP_SUFFIX}"),
                 head_boxes=head_boxes,
                 camera_id=name,
-                device="cpu",
             )
             if _up_to_date(job, recorded):
                 result.skipped.append(output)
@@ -184,17 +183,15 @@ def mask_daily(
             output.unlink(missing_ok=True)
             pending.append(job)
         if pending:
-            chosen = choose_device(device, [job.source for job in pending])
+            # 大檔先做：最後才輪到 4K 的話，其他支都做完了還要等它
+            pending.sort(key=lambda job: job.source.stat().st_size, reverse=True)
+            require_gpu([job.source for job in pending], probe)
             logger.info(
                 "開始遮蔽",
-                device=chosen,
                 workers=workers,
                 segments=len(pending),
                 skipped=len(result.skipped),
             )
-            pending = [
-                SegmentJob(**{**vars(job), "device": chosen}) for job in pending
-            ]
             for job, ok in zip(pending, _Workers(workers, run_job).run(pending), strict=True):
                 (result.done if ok else result.failed).append(job.output)
 

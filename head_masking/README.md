@@ -10,11 +10,14 @@
 
 ## 安裝與執行
 
+**只支援 NVIDIA 顯示卡**，驅動要 580 版以上，沒有 CPU 版。開工前會先拿一支影片試一次；
+顯示卡不能用就報錯停下、結束碼 1，不會產出任何影片。
+
 先對同一天跑過 `video_analyze`，再執行：
 
 ```bash
 # 在 repo 根目錄執行
-uv sync --package head_masking   # 不含 torch，沒有顯示卡的機器也能裝
+uv sync --package head_masking   # 不含 torch；CuPy 約 440 MB
 uv run --package head_masking head_masking
 ```
 
@@ -25,24 +28,16 @@ uv run --package head_masking head_masking
 
 ## 設定
 
-`config.toml`，也可以用環境變數覆寫（例如 `MASK__DEVICE=cpu`）：
+`config.toml`，也可以用環境變數覆寫（例如 `MASK__WORKERS=2`）：
 
 | 區塊 | 欄位 | 預設 | 說明 |
 | --- | --- | --- | --- |
 | `[input]` | `bucket_dir` | `bucket_name1` | 原片所在的 bucket 根目錄 |
 | | `date` | 必填 | 要遮蔽的日期 |
 | | `camera_ids` | `[]` | 要處理的攝影機，空清單代表全部 |
-| `[mask]` | `device` | `"auto"` | 讀片與壓縮用什麼跑，見下 |
-| | `workers` | `2` | 同時處理幾支影片 |
+| `[mask]` | `workers` | `4` | 同時處理幾支影片 |
 
-`device` 有三種：
-
-- `"auto"`：開工時試一次顯示卡，能用就整批用顯示卡，不能用就整批用 CPU。log 的
-  `開始遮蔽` 那行會印出選了哪個。
-- `"gpu"`：一定要用 NVIDIA 顯示卡，開不起來就報錯，不會改用 CPU。
-- `"cpu"`：不碰顯示卡。
-
-`workers` 調高前先試跑：16 GB 的顯示卡同時讀 3 支 4K 曾經失敗。
+量過 1～6 支：4 支以上不會再快多少，4 支約用掉 3.5 GB 顯示卡記憶體。
 
 ## 輸出
 
@@ -76,7 +71,7 @@ outputs/<bucket>/<日期>/
 
 - `head_boxes.parquet` 裡沒有這支影片，或它的格數不連續。
 - 人頭框的格數或畫面尺寸跟影片對不上。
-- 影片讀不出來、讀不到碼率，或壓縮中途出錯。
+- 影片讀不出來、讀不到碼率、不是 8-bit 4:2:0，或中途出錯。
 - 遮到一半時人頭框或原片被換掉（例如同時重跑了 `video_analyze`）。
 
 這擋的是資料不齊，擋不了偵測漏掉的頭。
@@ -90,21 +85,17 @@ outputs/<bucket>/<日期>/
 
 ## 速度
 
-在 RTX 5090、20 執行緒的主機上，拿一支 60 秒的影片單獨跑，每格花的時間：
+在 RTX 5090、20 執行緒的主機上，同一批 9 支約 5 分鐘的影片（3 支 4K、6 支 1080p）各跑三次，
+當時主機上還有別的工作在跑：
 
-| 影片 | 顯示卡 | CPU |
-| --- | --- | --- |
-| 4K（20 fps） | 9.5 毫秒 | 14.6 毫秒 |
-| 1080p（30 fps） | 2.3 毫秒 | 3.8 毫秒 |
+| | 三次的總時間 |
+| --- | --- |
+| 遮蔽（`head_masking`，同時 4 支） | 32.9、36.3、34.2 秒 |
+| 偵測加追蹤（`video_analyze`） | 86.3、95.6、98.4 秒 |
 
-換算一整天 1,404 支、每支約 5 分鐘的影片（三分之一是 4K）：
+照這個速度換算，一整天 1,404 支、4K 佔三分之一時約 1.5 小時；沒有實際跑過一整天。
 
-- **顯示卡，同時 2 支：約 11 小時**。由九路各一支實跑 4 分 21 秒推算，當時主機上還有別的
-  工作在跑。
-- **CPU，一次 1 支：約 17 小時**。由上表推算，沒有實際跑過一整天；影片壓縮會用滿所有核心，
-  主機同時有別的工作就會更慢。
-
-畫面上的人越多越慢。換一台主機要重新量。
+沒量過的：16 GB 的 RTX 4080、與 `video_analyze` 同時跑。兩者都會比上表慢，換一台主機要重新量。
 
 ## 架構
 
@@ -113,19 +104,25 @@ outputs/<bucket>/<日期>/
 | `main.py` | 讀設定、呼叫 `mask_daily`、決定結束碼 |
 | `config/constants.py` | 遮法的數值、檔名與 `head_boxes.parquet` 的必要欄位 |
 | `models/config.py` | `[input]` 與 `[mask]` 設定 |
-| `services/mask_daily.py` | 列出一天的影片、跳過做好的、一支影片開一個進程 |
+| `services/mask_daily.py` | 列出一天的影片、跳過做好的、一支影片開一個進程，大檔先做 |
 | `services/mask_segment.py` | 遮一支影片：解碼、畫馬賽克、壓縮三條執行緒 |
-| `services/mosaic.py` | 在亮度與色度平面上畫橢圓馬賽克 |
-| `services/video_io.py` | 顯示卡與 CPU 的讀片、壓縮，以及選用哪一個 |
+| `services/mosaic.py` | 算出每一格要遮哪些位置，叫顯示卡畫 |
+| `services/mosaic.cu` | 在顯示卡上畫橢圓馬賽克的 CUDA 程式 |
+| `services/video_io.py` | 用顯示卡讀片與壓縮，開工前試顯示卡能不能用 |
 | `services/head_boxes.py` | 讀一支影片的人頭框並檢查齊不齊 |
 | `services/segments.py` | 依 bucket 的資料夾規則列出影片 |
+
+一支影片的畫面從解碼到壓縮都留在顯示卡上，不搬回主記憶體。
 
 ## 開發
 
 ```bash
 uv run --directory head_masking ruff check .
-uv run --directory head_masking pytest   # 用合成的小影片，不需要顯示卡
+uv run --directory head_masking pytest          # 用合成的小影片，不需要顯示卡
+uv run --directory head_masking pytest -m gpu   # 要有 NVIDIA 顯示卡，幾秒鐘
 ```
 
-顯示卡那條路沒有自動測試（CI 沒有顯示卡），改到 `services/video_io.py` 時要在有顯示卡的
-機器上用真的影片跑一次。
+CI 沒有顯示卡，只跑前兩行：讀片、畫馬賽克、壓縮換成 CPU 的替身，測的是要遮哪些位置、資料
+核對、換檔、中止與排程。**改到 `mosaic.cu`、`mosaic.py`、`video_io.py`，或升級 CuPy、PyAV、
+驅動之後，要在有顯示卡的機器上手動跑第三行**，它會逐像素核對畫出來的馬賽克，並完整遮一支
+合成影片。

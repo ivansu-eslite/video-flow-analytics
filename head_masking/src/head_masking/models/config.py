@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic_settings import (
@@ -18,15 +17,12 @@ class MaskConfig(BaseModel):
     """遮蔽的執行方式。遮法本身不在這裡，見 `config/constants.py`。
 
     Attributes:
-        device: 讀片與壓縮用什麼跑。`"auto"` 開工時試一次顯示卡、不能用就整批改用
-            CPU；`"gpu"` 開不起來就報錯；`"cpu"` 不碰顯示卡。
         workers: 同時處理幾支影片。
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    device: Literal["auto", "gpu", "cpu"] = "auto"
-    workers: int = Field(default=2, ge=1)
+    workers: int = Field(default=4, ge=1)
 
 
 class AppConfig(BaseSettings):

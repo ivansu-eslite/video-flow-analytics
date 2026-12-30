@@ -1,10 +1,11 @@
 """一整天：一支出事不影響其他支、舊的輸出不會被當成新的、同一天不能同時跑兩份、
 中止時立刻停。
 
-顯示卡只測到「選哪一個」的判斷（用假的試用函式），沒有真的用顯示卡讀片或壓縮。
+讀片、畫馬賽克、壓縮用 CPU 的替身（見 `software_video.py`），排程與中止是正式程式。
 """
 
 import fcntl
+import functools
 import os
 import signal
 import subprocess
@@ -14,12 +15,13 @@ from pathlib import Path
 
 import pytest
 from conftest import DAY, day_dir, head_rows, source_path, write_heads, write_video
+from software_video import use_software
 
 from head_masking.services.head_boxes import HeadBoxesMissingError
 from head_masking.services.mask_daily import mask_daily
 from head_masking.services.mask_segment import SegmentJob, run_segment_job
 from head_masking.services.segments import list_segments
-from head_masking.services.video_io import choose_device
+from head_masking.services.video_io import require_gpu
 
 _FRAMES = 6
 _VIDEOS = [
@@ -30,29 +32,43 @@ _VIDEOS = [
 ]
 
 
+def _software_job(job: SegmentJob) -> None:
+    """正式的一支影片，只是不用顯示卡；要放在模組層才能送進子進程。"""
+    use_software()
+    run_segment_job(job)
+
+
 def _die_on_the_second_video(job: SegmentJob) -> None:
-    """模擬顯示卡記憶體不夠時整個進程被系統砍掉；要放在模組層才能送進子進程。"""
+    """模擬顯示卡記憶體不夠時整個進程被系統砍掉。"""
     if (job.camera_id, job.source.name) == _VIDEOS[1]:
         job.tmp.parent.mkdir(parents=True, exist_ok=True)
         job.tmp.write_bytes(b"half")
         os.kill(os.getpid(), signal.SIGKILL)
-    run_segment_job(job)
+    _software_job(job)
+
+
+def _note_order(order: Path, job: SegmentJob) -> None:
+    with order.open("a") as file:
+        file.write(f"{job.camera_id}/{job.source.name}\n")
 
 
 def _crash_after_finishing(job: SegmentJob) -> None:
     """成品已經改名，收尾時才當掉。"""
-    run_segment_job(job)
+    _software_job(job)
     os.kill(os.getpid(), signal.SIGKILL)
 
 
-# 正式的 main，只把每一格的壓縮拖慢，讓影片做不完
+# 正式的 main，不用顯示卡，並把每一格的壓縮拖慢，讓影片做不完
 _SLOW_MAIN = """
-import functools, time
+import functools, sys, time
+sys.path.insert(0, TESTS)
+from software_video import use_software
 from head_masking import main as entry
 from head_masking.services import mask_segment
 from head_masking.services.mask_daily import mask_daily
 
 def slow_job(job):
+    use_software()
     write = mask_segment.MaskedVideoWriter.write
     def slow_write(self, frame):
         time.sleep(1)
@@ -61,9 +77,11 @@ def slow_job(job):
     mask_segment.run_segment_job(job)
 
 if __name__ == "__main__":
-    entry.mask_daily = functools.partial(mask_daily, run_job=slow_job)
+    entry.mask_daily = functools.partial(
+        mask_daily, run_job=slow_job, probe=lambda path: True
+    )
     entry.main()
-"""
+""".replace("TESTS", repr(str(Path(__file__).parent)))
 
 
 def _write_all_heads(root: Path, videos=_VIDEOS, frames: int = _FRAMES) -> None:
@@ -79,8 +97,8 @@ def day(workspace) -> Path:
     return workspace
 
 
-def _run(root: Path, **kwargs):
-    return mask_daily(DAY, str(root / "bucket_test"), device="cpu", **kwargs)
+def _run(root: Path, run_job=_software_job, probe=lambda path: True, **kwargs):
+    return mask_daily(DAY, str(root / "bucket_test"), run_job=run_job, probe=probe, **kwargs)
 
 
 def _masked(root: Path) -> set[tuple[str, str]]:
@@ -121,7 +139,7 @@ def test_stopping_does_not_wait_for_the_current_videos(workspace, how):
     env = os.environ | {
         "INPUT__BUCKET_DIR": str(workspace / "bucket_test"),
         "INPUT__DATE": DAY.isoformat(),
-        "MASK__DEVICE": "cpu",
+        "MASK__WORKERS": "2",
     }
     process = subprocess.Popen(
         [sys.executable, str(script)], env=env, start_new_session=True, stderr=subprocess.DEVNULL
@@ -246,27 +264,38 @@ def test_segments_are_listed_by_the_bucket_layout(tmp_path):
     assert list_segments(tmp_path, "loc_cam002", DAY, "mkv") == []
 
 
-def test_device_choice(day):
+def test_nothing_is_made_when_the_gpu_does_not_work(day):
+    """開工前就停：上次留下的舊檔也不能留著，免得被當成這次做好的。"""
+    _run(day)
+    _write_all_heads(day)
+
+    with pytest.raises(RuntimeError):
+        _run(day, probe=lambda path: False)
+
+    assert _masked(day) == set()
+
+
+def test_the_gpu_is_tried_with_a_readable_video(day):
+    """第一支是壞檔時改拿下一支試，不能因此判定顯示卡不能用。"""
     good = source_path(day, *_VIDEOS[0])
     broken = day / "broken.mkv"
     broken.write_bytes(b"not a video")
     probed: list[Path] = []
 
-    def probe(result: bool):
-        return lambda path: probed.append(path) or result
+    require_gpu([broken, good], lambda path: probed.append(path) or True)
+    assert probed == [good]
 
-    assert choose_device("cpu", [good], probe(True)) == "cpu"
-    assert probed == []
-    assert choose_device("auto", [good], probe(True)) == "gpu"
-    assert choose_device("auto", [good], probe(False)) == "cpu"
-    assert choose_device("gpu", [good], probe(True)) == "gpu"
-    with pytest.raises(RuntimeError):
-        choose_device("gpu", [good], probe(False))
-    # 第一支是壞檔時改拿下一支試，不能因此判定顯示卡不能用
-    probed.clear()
-    assert choose_device("auto", [broken, good], probe(True)) == "gpu"
-    assert probed == [good]
-    # 全部讀不出來是影片的問題，不能報成顯示卡開不起來
-    assert choose_device("gpu", [broken], probe(True)) == "gpu"
-    assert choose_device("auto", [broken], probe(True)) == "cpu"
-    assert probed == [good]
+    # 全部讀不出來是影片的問題，不能報成顯示卡不能用
+    require_gpu([broken], lambda path: False)
+
+
+def test_big_videos_go_first(day):
+    """4K 最後才開工的話，其他支都做完了還要等它。"""
+    order = day / "order.txt"
+    big = _VIDEOS[2]
+    write_video(source_path(day, *big), _FRAMES * 5)
+    _write_all_heads(day)
+
+    _run(day, run_job=functools.partial(_note_order, order), workers=1)
+
+    assert order.read_text().split()[0] == "/".join(big)

@@ -1,6 +1,7 @@
 """一支影片從頭到尾：輸出的規格、補前 3 格的邊界、資料不符時不留東西。
 
-只測得到 CPU 讀片與壓縮；顯示卡那條路 CI 跑不了，要在有顯示卡的機器上另外驗。
+讀片、畫馬賽克、壓縮用 CPU 的替身（見 `software_video.py`），流程是正式程式；真的用顯示卡的
+在 `test_gpu.py`。
 """
 
 from pathlib import Path
@@ -9,6 +10,7 @@ import av
 import numpy as np
 import pytest
 from conftest import HEIGHT, WIDTH, head_rows, pts_of, write_heads, write_video
+from software_video import use_software
 
 from head_masking.services import mask_segment as ms
 from head_masking.services.head_boxes import HeadBoxesError
@@ -27,8 +29,12 @@ def _job(root: Path, name: str = "a.mkv") -> SegmentJob:
         tmp=output.with_name(name + ".tmp"),
         head_boxes=root / "head_boxes.parquet",
         camera_id=_CAMERA,
-        device="cpu",
     )
+
+
+@pytest.fixture(autouse=True)
+def _software(monkeypatch):
+    use_software(monkeypatch.setattr)
 
 
 @pytest.fixture
@@ -38,7 +44,7 @@ def written(monkeypatch) -> list[np.ndarray]:
     real_write = MaskedVideoWriter.write
 
     def _recording_write(self, frame):
-        images.append(frame.image.copy())
+        images.append(frame.to_ndarray())
         real_write(self, frame)
 
     monkeypatch.setattr(MaskedVideoWriter, "write", _recording_write)
@@ -157,7 +163,7 @@ def test_inputs_replaced_midway_leave_nothing(tmp_path, monkeypatch, replaced):
     assert _leftovers(tmp_path) == []
 
 
-@pytest.mark.parametrize("stage", ["mask_frame", "MaskedVideoWriter.write"])
+@pytest.mark.parametrize("stage", ["Mosaic.apply", "MaskedVideoWriter.write"])
 def test_an_error_in_any_stage_stops_the_others(tmp_path, monkeypatch, stage):
     """影格數遠多於 queue 上限：出錯的那段不再取件時，前一段要停得下來。"""
 
@@ -166,8 +172,8 @@ def test_an_error_in_any_stage_stops_the_others(tmp_path, monkeypatch, stage):
 
     write_video(tmp_path / "a.mkv", frames=60)
     write_heads(tmp_path / "head_boxes.parquet", head_rows(_CAMERA, "a.mkv", 60))
-    owner, _, attribute = stage.rpartition(".")
-    monkeypatch.setattr(getattr(ms, owner) if owner else ms, attribute, _boom)
+    owner, attribute = stage.split(".")
+    monkeypatch.setattr(getattr(ms, owner), attribute, _boom)
 
     with pytest.raises(OSError):
         mask_segment(_job(tmp_path))

@@ -33,7 +33,6 @@ def main() -> None:
         date=settings.input.date,
         bucket_dir=settings.input.bucket_dir,
         camera_ids=settings.input.camera_ids,
-        device=settings.mask.device,
         workers=settings.mask.workers,
     )
     if result.failed:
