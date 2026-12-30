@@ -23,6 +23,8 @@ logger = StructuredLogger(component="video_io")
 _HWACCEL = {"device_type": "cuda", "allow_software_fallback": False, "is_hw_owned": True}
 # 解出來的影格（放在哪裡、像素怎麼排）；10-bit 等其他排法 mosaic.cu 不會畫
 _DECODED_FORMAT = ("cuda", "nv12")
+# 同一種影片不靠顯示卡解出來時的像素格式：8-bit 4:2:0，j 是全範圍色彩
+_SUPPORTED_SOFTWARE_FORMATS = ("yuv420p", "yuvj420p")
 _ENCODER = "hevc_nvenc"
 _ENCODER_FORMAT = "cuda"
 # p1 是最快的一級。壓縮是最花時間的一段；碼率相同時，畫質比 p4 低約 0.3 dB
@@ -160,24 +162,25 @@ def gpu_works(path: Path) -> bool:
     return process.exitcode == 0
 
 
-def _readable(path: Path) -> bool:
-    """不靠顯示卡也解得出第一格。"""
+def _usable_as_sample(path: Path) -> bool:
+    """不靠顯示卡也解得出第一格，而且是這裡處理得了的像素格式。"""
     try:
         with av.open(str(path)) as container:
-            if container.streams.video and next(container.decode(video=0), None) is not None:
+            frame = next(container.decode(video=0), None) if container.streams.video else None
+            if frame is not None and frame.format.name in _SUPPORTED_SOFTWARE_FORMATS:
                 return True
-        reason = "沒有畫面"
+            reason = "沒有畫面" if frame is None else f"不支援的像素格式 {frame.format.name}"
     except av.FFmpegError as exc:
         reason = f"{type(exc).__name__}: {exc}"
-    logger.warning("影片讀不出來", path=str(path), error=reason)
+    logger.warning("這支影片不能拿來試顯示卡", path=str(path), error=reason)
     return False
 
 
 def require_gpu(samples: list[Path], probe: Callable[[Path], bool] = gpu_works) -> None:
     """開工前確認顯示卡能讀片、畫馬賽克、壓縮。
 
-    拿來試的是第一支**不靠顯示卡也讀得出來**的影片：直接拿第一支的話，它剛好是壞檔時會被
-    誤認成顯示卡不能用，整天都做不了。
+    拿來試的是第一支**本身沒問題**的影片：直接拿第一支的話，它剛好是壞檔或不支援的格式時，
+    會被誤認成顯示卡不能用，整天都做不了。
 
     Args:
         samples: 今天要處理的影片。
@@ -186,10 +189,10 @@ def require_gpu(samples: list[Path], probe: Callable[[Path], bool] = gpu_works) 
     Raises:
         RuntimeError: 顯示卡不能用。
     """
-    sample = next((path for path in samples if _readable(path)), None)
+    sample = next((path for path in samples if _usable_as_sample(path)), None)
     if sample is None:
         # 問題在影片、不在顯示卡；往下走，每一支各自回報失敗
-        logger.error("沒有任何一支影片讀得出來，無法試用顯示卡")
+        logger.error("沒有任何一支影片能拿來試顯示卡")
     elif not probe(sample):
         raise RuntimeError(
             "顯示卡不能用（原因見上方訊息），這一天沒有開始遮蔽。head_masking 只支援"

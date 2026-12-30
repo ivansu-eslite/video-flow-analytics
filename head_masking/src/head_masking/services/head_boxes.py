@@ -60,8 +60,8 @@ def load_segment_heads(path: Path, camera_id: str, segment: str) -> SegmentHeads
     """只讀一支影片的人頭框，並確認每一格都有紀錄。
 
     Raises:
-        HeadBoxesError: 沒有這支影片、格數不連續、尺寸不只一種，或有人頭框只記了部分座標。
-            這幾種都代表不知道某些格裡有沒有人頭，不能當成「沒有人頭」照做。
+        HeadBoxesError: 沒有這支影片、格數不連續、尺寸不只一種、有人頭框只記了部分座標，
+            或座標離畫面太遠。這幾種都代表不知道某些格的人頭在哪裡，不能當成「沒有人頭」照做。
     """
     rows = (
         pl.scan_parquet(path)
@@ -86,6 +86,9 @@ def load_segment_heads(path: Path, camera_id: str, segment: str) -> SegmentHeads
     absent = np.isnan(boxes)
     if (absent.any(axis=1) != absent.all(axis=1)).any():
         raise HeadBoxesError(f"{camera_id}/{segment} 有人頭框只記了部分座標，不知道頭在哪裡。")
+    # 偵測存的框都在畫面內，留一倍的餘裕；無限大或離譜的數字會讓後面的計算溢位，那顆頭就沒遮到
+    if (np.abs(boxes) > 2 * max(sizes[0])).any():
+        raise HeadBoxesError(f"{camera_id}/{segment} 有人頭框的座標離畫面太遠，檔案可能壞了。")
     per_frame = [
         # null 讀成 NaN，是「這一格沒有人頭」的那一列
         frame[~np.isnan(frame).any(axis=1)]

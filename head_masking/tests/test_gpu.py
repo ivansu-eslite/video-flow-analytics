@@ -116,6 +116,15 @@ def test_a_whole_video(tmp_path, monkeypatch):
     assert times == pytest.approx([pts_of(i) / 1000 for i in range(40)], abs=1e-6)
 
 
+def test_ten_bit_video_is_rejected(tmp_path):
+    write_video(tmp_path / "a.mkv", frames=2, size=SIZE, pixel_format="yuv420p10le")
+    source = SourceVideo(tmp_path / "a.mkv")
+
+    with pytest.raises(ValueError):
+        next(source.frames())
+    source.close()
+
+
 def test_the_probe(tmp_path, monkeypatch):
     write_video(tmp_path / "a.mkv", frames=2, size=SIZE)
     assert gpu_works(tmp_path / "a.mkv")

@@ -56,6 +56,15 @@ def test_a_box_with_missing_coordinates_is_rejected(path):
         load_segment_heads(path, "cam", "a.mkv")
 
 
+@pytest.mark.parametrize("bad", [float("inf"), float("-inf"), 1e20])
+def test_a_box_far_off_the_picture_is_rejected(path, bad):
+    """這種座標換成整數會溢位，那顆頭不會被遮到，也沒有任何錯誤。"""
+    write_heads(path, head_rows("cam", "a.mkv", 2, {1: [(10, 10, bad, 50)]}))
+
+    with pytest.raises(HeadBoxesError):
+        load_segment_heads(path, "cam", "a.mkv")
+
+
 def test_mixed_frame_sizes_are_rejected(path):
     rows = head_rows("cam", "a.mkv", 2)
     write_heads(path, [rows[0], (*rows[1][:-2], 3840, 2160)])

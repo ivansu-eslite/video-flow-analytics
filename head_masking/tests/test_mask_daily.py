@@ -275,18 +275,31 @@ def test_nothing_is_made_when_the_gpu_does_not_work(day):
     assert _masked(day) == set()
 
 
-def test_the_gpu_is_tried_with_a_readable_video(day):
-    """第一支是壞檔時改拿下一支試，不能因此判定顯示卡不能用。"""
+def test_the_gpu_is_tried_with_a_good_video(day):
+    """排最前面的是壞檔或不支援的格式時改拿下一支試，不能因此判定顯示卡不能用。"""
     good = source_path(day, *_VIDEOS[0])
-    broken = day / "broken.mkv"
+    broken, ten_bit = day / "broken.mkv", day / "ten_bit.mkv"
     broken.write_bytes(b"not a video")
+    write_video(ten_bit, frames=2, pixel_format="yuv420p10le")
     probed: list[Path] = []
 
-    require_gpu([broken, good], lambda path: probed.append(path) or True)
+    require_gpu([broken, ten_bit, good], lambda path: probed.append(path) or True)
     assert probed == [good]
 
-    # 全部讀不出來是影片的問題，不能報成顯示卡不能用
-    require_gpu([broken], lambda path: False)
+    # 沒有一支能試是影片的問題，不能報成顯示卡不能用
+    require_gpu([broken, ten_bit], lambda path: False)
+
+
+def test_an_unsupported_pixel_format_only_fails_that_video(day):
+    """10-bit 的畫面照 8-bit 畫，馬賽克會畫錯地方。"""
+    odd = _VIDEOS[0]
+    write_video(source_path(day, *odd), _FRAMES, pixel_format="yuv420p10le")
+    _write_all_heads(day)
+
+    result = _run(day)
+
+    assert [(p.parent.name, p.name) for p in result.failed] == [odd]
+    assert _masked(day) == set(_VIDEOS) - {odd}
 
 
 def test_big_videos_go_first(day):
