@@ -57,7 +57,7 @@ class _Source(video_io.SourceVideo):
     def frames(self):
         for frame in super().frames():
             # 軟體解碼交出來的就是參考影格，不複製的話改了會弄髒後面幾格
-            copy = av.VideoFrame.from_ndarray(frame.to_ndarray(), format="yuv420p")
+            copy = av.VideoFrame.from_ndarray(frame.to_ndarray(), format=frame.format.name)
             copy.pts, copy.time_base = frame.pts, frame.time_base
             yield copy
 
