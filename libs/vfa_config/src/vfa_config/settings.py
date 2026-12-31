@@ -1,4 +1,4 @@
-"""四包共用的 `[input]` 區塊與 `config.toml` 定位。"""
+"""五包共用的 `[input]` 區塊與 `config.toml` 定位。"""
 
 import datetime
 from pathlib import Path
@@ -7,16 +7,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class InputConfig(BaseModel):
-    """四包共用的 `[input]` 區塊，欄位是四包需求的**聯集**。
+    """五包共用的 `[input]` 區塊，欄位是五包需求的**聯集**。
 
     `pydantic-settings` 的 `env_nested_delimiter="__"` 讓頂層區塊名等於一段全域的
-    環境變數命名空間：`INPUT__CAMERA_IDS` 對四包都是「`[input]` 底下的 `camera_ids`」，
-    而四包共用一份環境設定執行是常態。因此**刻意包含各包用不到的欄位**——`camera_ids`
-    只有 `video_analyze` 讀、`bucket_minutes` 只有另外三包讀，但少列任何一個，設了該
-    變數的環境就會讓其他包在 import 期以 `extra_forbidden` 崩潰（模組層即
+    環境變數命名空間：`INPUT__CAMERA_IDS` 對五包都是「`[input]` 底下的 `camera_ids`」，
+    而五包共用一份環境設定執行是常態。因此**刻意包含各包用不到的欄位**——`camera_ids`
+    只有 `video_analyze` 與 `head_masking` 讀、`bucket_minutes` 只有另外三包讀，但少列
+    任何一個，設了該變數的環境就會讓其他包在 import 期以 `extra_forbidden` 崩潰（模組層即
     `load_config()`）。裁剪成各包實際讀到的欄位曾是四包各自的做法，代價就是這個撞名。
 
-    各包私有的 `[tracker]`／`[model]`／`[zone]`／`[line]`／`[report]` 不受此
+    各包私有的 `[tracker]`／`[model]`／`[zone]`／`[line]`／`[report]`／`[mask]` 不受此
     限制：那些區塊名本來就只有一包用。取捨與命名空間規則見 ADR-008。
 
     Attributes:
@@ -25,11 +25,11 @@ class InputConfig(BaseModel):
         date: 開發時由 config 指定處理日期；正式呼叫端可直接以參數呼叫各包的
             `*_daily` 進入點。
         camera_ids: 要分析的攝影機清單，空清單代表 registry 內全部攝影機。
-            **只有 `video_analyze` 讀**。
+            **只有 `video_analyze` 與 `head_masking` 讀**。
         bucket_minutes: 統計的時段粒度（分鐘）。`zone_mapping`／`line_counting` 依此
             在台北時間上向下取整 `time_bucket`，`flow_report` 用它驗證
             `report.period_minutes` 是它的倍數，故三包須填一致的值。
-            **`video_analyze` 不讀**。
+            **`video_analyze` 與 `head_masking` 不讀**。
     """
 
     model_config = ConfigDict(extra="forbid")

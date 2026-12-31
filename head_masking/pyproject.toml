@@ -1,0 +1,53 @@
+[project]
+name = "head_masking"
+version = "0.1.0"
+description = "Mosaic people's heads in recorded video using boxes saved by video_analyze"
+readme = "README.md"
+requires-python = ">=3.12"
+# 與其他套件同版（讀寫影片與 parquet 讀取）。刻意不含 torch／ultralytics：人頭框直接用
+# video_analyze 存好的。CuPy 用來在顯示卡上畫馬賽克，nvidia-cuda-nvrtc 是它編譯程式要用的
+# （版本跟著 torch 要的那一版，由 uv.lock 決定），兩個合計約 440 MB。
+dependencies = [
+    "av==18.1.0",
+    "cupy-cuda13x==14.3.0; sys_platform == 'linux'",
+    "numpy==2.5.0",
+    "nvidia-cuda-nvrtc; sys_platform == 'linux'",
+    "polars==1.42.0",
+    "pyarrow==24.0.0",
+    "pydantic==2.13.4",
+    "pydantic-settings[toml]==2.14.2",
+    "pyyaml==6.0.3",
+    "vfa_config",
+    "vfa_observability",
+    "vfa_registry",
+]
+
+[tool.uv.sources]
+vfa_config = { workspace = true }
+vfa_observability = { workspace = true }
+vfa_registry = { workspace = true }
+
+[project.scripts]
+head_masking = "head_masking.main:main"
+
+[build-system]
+requires = ["uv_build>=0.11.14,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.15.20",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gpu: 要有 NVIDIA 顯示卡，CI 不跑；手動跑用 pytest -m gpu"]
+addopts = "-m 'not gpu'"

@@ -54,6 +54,7 @@ from video_analyze.config.constants import FBODY_CLASS_ID, HEAD_CLASS_ID
 from video_analyze.models.config import settings
 from video_analyze.services.foot_point import FootPointEstimator
 from video_analyze.services.fps_meter import FpsMeter
+from video_analyze.services.head_boxes import HeadBoxCollector, heads_in_source_pixels
 from video_analyze.services.letterbox import (
     INFER_HEIGHT,
     INFER_WIDTH,
@@ -283,6 +284,23 @@ def _raise_on_sigterm(signum: int, _frame: FrameType | None) -> None:
     raise SystemExit(128 + signum)
 
 
+def _segment_starting_at(
+    segment_names: dict[datetime, str], camera_id: str, timestamp: datetime
+) -> str:
+    """片段第 0 格的時間戳就是片段起始時間，用它查出是哪一支片段。
+
+    Raises:
+        RuntimeError: 查不到。繼續寫會把人頭框記到別支影片上，遮蔽時整支遮錯位置。
+    """
+    segment = segment_names.get(timestamp)
+    if segment is None:
+        raise RuntimeError(
+            f"{camera_id} 有一支片段的第 0 格時間戳是 {timestamp}，對不到當天任何片段的"
+            "起始時間，無法判斷人頭框屬於哪一支影片。"
+        )
+    return segment
+
+
 def run_track_worker(
     track_queue: mp.Queue,
     stream_names: list[str],
@@ -290,8 +308,12 @@ def run_track_worker(
     part_path: Path,
     shard_id: int,
     owned_stream_ids: frozenset[int],
+    segment_names: list[dict[datetime, str]] | None = None,
+    head_part_path: Path | None = None,
 ) -> None:
     """追蹤子進程進入點：吃偵測框 → 追蹤與落腳點 → 映回原解析度 → 寫這一片的 part 檔。
+
+    有給 `head_part_path` 時，另外把每一格的人頭框寫成一份 part（見 `head_boxes.py`）。
 
     以 `mp.Process(target=run_track_worker, ...)` 於子進程執行，故參數需為可 pickle
     的型別。`TrackingResultCollector` 在本進程內建立而非由父進程傳入：它持有 parquet
@@ -322,13 +344,20 @@ def run_track_worker(
             回空陣列那條靜默路徑在這裡走不到（每片都建滿了全部路的 tracker），送錯片
             的 payload 會被正常追蹤、正常寫進這一片的 part，只是該路的軌跡被切成兩段
             而 `track_id` 分裂，而合併後的檔案完全正常。
+        segment_names: 各路「片段起始時間 → 片段檔名」的對照，索引即 stream_id；有給
+            `head_part_path` 時必填。
+        head_part_path: 這一片的人頭框 part 檔路徑；`None` 代表不存人頭框（偵測類別
+            不含 head 時）。
 
     Raises:
-        ValueError: 任一路的 `FrameShape` 等於推論尺寸（見 `_reject_inference_sized_shapes`）。
+        ValueError: 任一路的 `FrameShape` 等於推論尺寸（見 `_reject_inference_sized_shapes`），
+            或給了 `head_part_path` 卻沒給 `segment_names`。
         RuntimeError: 推論進程回報 `TRACK_FAILED`，或收到不屬於本片的 stream_id。
         BaseException: 其他子系統拋出的例外，會原樣重新拋出。
     """
     _reject_inference_sized_shapes(frame_shapes)
+    if head_part_path is not None and segment_names is None:
+        raise ValueError("要存人頭框就必須提供 segment_names，否則對不回是哪支影片。")
     # 註冊在建 collector 之前：第一次 flush 一旦把 `.tmp` 建出來，這之後的每一步（含
     # 建構 tracker、落腳點推算器）被 SIGTERM 打斷都得走得到清理，否則那個窗口內收到
     # 訊號就會留下殘檔
@@ -338,8 +367,14 @@ def run_track_worker(
     previous_sigint = signal.getsignal(signal.SIGINT)
     # 在 try 內才建立，故先給 None：`except` 這時不會去 discard 一個還不存在的東西
     collector: TrackingResultCollector | None = None
+    head_collector: HeadBoxCollector | None = None
     try:
         collector = TrackingResultCollector(part_path)
+        if head_part_path is not None:
+            head_collector = HeadBoxCollector(head_part_path)
+        # 各路目前讀到哪一支片段。每路的影格依序送達（追蹤本來就靠這一點），所以遇到
+        # 第 0 格時換一次就夠
+        current_segment: dict[int, str] = {}
         tracker = MultiStreamByteTracker(num_streams=len(stream_names))
         # 跨格重用：它記著每條軌跡上一次成功推算的落腳點偏移量
         foot_estimator = FootPointEstimator(settings.foot_point.method)
@@ -389,6 +424,19 @@ def run_track_worker(
                 unscale_params[stream_id],
             )
             shape = frame_shapes[stream_id]
+            if head_collector is not None:
+                if frame_index == 0:
+                    current_segment[stream_id] = _segment_starting_at(
+                        segment_names[stream_id], stream_names[stream_id], timestamp
+                    )
+                head_collector.add(
+                    camera_id=stream_names[stream_id],
+                    segment=current_segment[stream_id],
+                    frame_index=frame_index,
+                    heads=heads_in_source_pixels(box_data, unscale_params[stream_id]),
+                    frame_width=shape.width,
+                    frame_height=shape.height,
+                )
             collector.add(
                 camera_id=stream_names[stream_id],
                 frame_index=frame_index,
@@ -418,6 +466,8 @@ def run_track_worker(
         # 刪掉——本來只要人工把 `.tmp` 改個名就救得回來的東西就沒了。`finally` 會還原
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if head_collector is not None:
+            head_collector.save()
         collector.save()  # 僅推論進程正常送完才原子性改名成正式檔名
     except BaseException:
         # 清理期間不再受理終止訊號。Ctrl+C 走的是 process group 的 SIGINT，本進程進到
@@ -428,8 +478,12 @@ def run_track_worker(
         # ⚠ 這是把窗口**縮到**「例外拋出到下面兩行之間」，不是關掉——用訊號就到這裡為止
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        if collector is not None:
-            collector.discard()  # fail-loud：不留下不完整結果
+        try:
+            if head_collector is not None:
+                head_collector.discard()
+        finally:
+            if collector is not None:
+                collector.discard()  # fail-loud：不留下不完整結果
         raise
     finally:
         # handler 的存續期到「暫存檔不再會被寫」為止。還原是為了在測試中 in-process

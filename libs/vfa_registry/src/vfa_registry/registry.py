@@ -1,6 +1,6 @@
-"""`camera_registry.yaml` 的模型與驗證，由四包共用。
+"""`camera_registry.yaml` 的模型與驗證，由五包共用。
 
-四包（`video_analyze`／`zone_mapping`／`line_counting`／`flow_report`）讀的是同一份
+五包（`video_analyze`／`zone_mapping`／`line_counting`／`flow_report`／`head_masking`）讀的是同一份
 實體檔案，因此本模組的欄位是**全檔的解析契約**，不是各包的功能清單：`CameraEntry`
 同時帶 `zones` 與 `lines`，即使某一包用不到（`video_analyze` 兩者都用不到），欄位也
 不能依模組裁剪——`extra="forbid"` 下，模型少一個欄位就會讓含該欄位的 yaml 在那一包
@@ -354,7 +354,7 @@ def registry_path(bucket_dir: Path) -> Path:
 def load_registry_from_path(path: Path) -> CameraRegistry:
     """讀指定路徑的 registry yaml。
 
-    刻意吃任意路徑而非只吃 `bucket_dir`：本 repo 的四包都經 `load_registry` 讀
+    刻意吃任意路徑而非只吃 `bucket_dir`：本 repo 的五包都經 `load_registry` 讀
     `bucket_dir/camera_registry.yaml`，但部署端把 registry 放在共用目錄（`gs://`
     URI）、由呼叫端自行組路徑，需要這個不綁 bucket 版面的入口。
 

@@ -1,7 +1,7 @@
 # vfa_registry
 
 `camera_registry.yaml` 的 Pydantic 模型與 zone／line 驗證，由 `video_analyze`／
-`zone_mapping`／`line_counting`／`flow_report` 四包共用。
+`zone_mapping`／`line_counting`／`flow_report`／`head_masking` 五包共用。
 
 ## 內容
 
@@ -14,7 +14,7 @@
 | `Line` / `parsed_lines()` | 計數線模型（`points` polyline ＋ `inside_point` 方向參考點 ＋ `line_group`）；幾何驗證同樣延後到呼叫端 |
 | `parse_and_validate_lines` | 驗證 line 名稱**跨攝影機全域唯一**，理由同 zone；**`line_group` 刻意不驗**，跨攝影機同名正是分組用途（見 ADR-002）|
 | `StorageConfig` | bucket 內影片片段的儲存格式參數 |
-| `load_registry` / `load_registry_from_path` / `registry_path` | 讀檔；四包一律用 `load_registry(bucket_dir)`，`load_registry_from_path` 吃任意路徑，供 registry 不在 `bucket_dir` 底下的呼叫端（例如部署端的共用 registry 目錄）|
+| `load_registry` / `load_registry_from_path` / `registry_path` | 讀檔；五包一律用 `load_registry(bucket_dir)`，`load_registry_from_path` 吃任意路徑，供 registry 不在 `bucket_dir` 底下的呼叫端（例如部署端的共用 registry 目錄）|
 
 ## 使用方式
 
@@ -41,7 +41,7 @@ from vfa_registry import (
 zone／line 幾何不會被驗證（模型仍須保留這些欄位，否則 `extra="forbid"` 下會解析失敗）。
 
 依賴版本（`pydantic`／`pyyaml`）與各消費套件 pin 成一致，避免函式庫版本漂移造成非邏輯性
-的輸出差異；改版時留意是否需要四包同步。
+的輸出差異；改版時留意是否需要五包同步。
 
 ## 測試
 

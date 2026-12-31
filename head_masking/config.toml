@@ -1,0 +1,11 @@
+[input]
+# bucket_dir／outputs 皆為 cwd 相對路徑：一律以
+# `uv run --package head_masking head_masking` 在 repo 根執行（見 README）。
+bucket_dir = "bucket_name1" # 本機模擬 GCS bucket 的根目錄，原片從這裡讀
+date = 2026-05-01           # 要遮蔽的日期；這一天要先跑過 video_analyze
+camera_ids = []             # 空 = camera_registry.yaml 內全部攝影機
+
+[mask]
+# 同時處理幾支影片。在 RTX 5090 上量過 1～6 支，4 支以上不會再快多少。
+# 16 GB 的顯示卡先設 2 試跑：那種卡同時讀 3 支 4K 曾經失敗。
+workers = 4

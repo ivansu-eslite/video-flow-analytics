@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   # 根層 tests/ 的文件契約與 CI 釘版測試。--only-group docs-contract 只裝根 pyproject.toml
-  # 那一組相依（pytest、pyyaml、ruff），不裝四包，也就不裝 video_analyze 的 torch 依賴子樹；
+  # 那一組相依（pytest、pyyaml、ruff），不裝五包，也就不裝 video_analyze 的 torch 依賴子樹；
   # --locked 讓 uv.lock 跟 pyproject.toml 對不上時直接紅，不自己重算版本照跑。
   # 根 pyproject.toml 的 [tool.ruff] 照樣會被讀到（line-length 100、select E/F/I/W）。
   docs-contract:
@@ -32,8 +32,8 @@ jobs:
           retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
       - run: uv run --locked --only-group docs-contract ruff check tests/ .github/scripts/
 
-  # 四包中的三個 CPU-only 成員 + 三個共用 lib：pytest/ruff 一律用 --directory（切 cwd）
-  # 而非 --package，避免從 repo 根遞迴收集撞名（四包都有 tests/test_config.py 等同名檔）。
+  # 五包中不含 torch 的四個成員 + 三個共用 lib：pytest/ruff 一律用 --directory（切 cwd）
+  # 而非 --package，避免從 repo 根遞迴收集撞名（五包都有 tests/test_config.py 等同名檔）。
   lint-test:
     name: ${{ matrix.pkg }}
     runs-on: ubuntu-latest
@@ -45,6 +45,7 @@ jobs:
           - zone_mapping
           - line_counting
           - flow_report
+          - head_masking
           - libs/vfa_registry
           - libs/vfa_observability
           - libs/vfa_config
@@ -68,7 +69,7 @@ jobs:
           retention-days: 30   # GitHub 允許 30 天內重跑，重跑 test-inventory 時要讀得到
 
   # video_analyze 獨立成一個 job：唯一含 torch/torchvision/ultralytics/tensorrt-cu12
-  # 的成員，依賴子樹遠比其餘三包重，拆開才不會拖慢 matrix 裡的輕量套件、也讓快取
+  # 的成員，依賴子樹遠比其餘四包重，拆開才不會拖慢 matrix 裡的輕量套件、也讓快取
   # key（依 pyproject.toml/uv.lock 內容）不必與輕量套件混在一起輪替。
   video-analyze:
     name: video_analyze (torch)

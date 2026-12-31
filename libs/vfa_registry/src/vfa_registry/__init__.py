@@ -1,4 +1,4 @@
-"""`camera_registry.yaml` 的 Pydantic 模型與 zone／line 驗證（四包共用）。"""
+"""`camera_registry.yaml` 的 Pydantic 模型與 zone／line 驗證（五包共用）。"""
 
 from .registry import (
     CameraEntry,

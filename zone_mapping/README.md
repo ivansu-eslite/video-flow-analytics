@@ -55,7 +55,7 @@ dwell_threshold_seconds=20.0, dwell_gap_seconds=3.0, output_root=OUTPUT_ROOT) ->
 | `services/zone_map.py` | 讀檔、逐攝影機/逐區域套用演算法、寫檔 |
 | `services/stats.py` | point-in-polygon 判定與人流聚合等純函式 |
 
-下列三者由四包共用的 lib 提供，為 uv workspace 成員，不在本包內：`camera_registry.yaml`
+下列三者由五包共用的 lib 提供，為 uv workspace 成員，不在本包內：`camera_registry.yaml`
 的模型與 zone 驗證（[libs/vfa_registry](../libs/vfa_registry)）、單行 JSON 的
 `StructuredLogger`（[libs/vfa_observability](../libs/vfa_observability)）、`[input]` 設定
 區塊與 `config.toml` 定位（[libs/vfa_config](../libs/vfa_config)）。
@@ -138,7 +138,7 @@ dwell_gap_seconds = 3.0         # 同一段停留可容忍的中斷（秒）
 | | `dwell_threshold_seconds` | `20.0` | `dwell_events` 的停留門檻（秒），`> 0`。絕對時間、不隨解析度換算。**改這個值等於換一個指標定義**，見「已知限制」 |
 | | `dwell_gap_seconds` | `3.0` | 同一段停留可容忍的中斷（秒），`> 0`。小於該路取樣間隔時 fail loud（否則該台攝影機的 `dwell_events` 會恆為 0）。補漏偵測的有效上界是 `track_buffer / fps`（約 1–2 秒），超過之後接回來的是「真的走出區域又回來」；預設 3.0 高於該上界是為了涵蓋各路 fps 差異，實測 T 在 1.5–5.0 秒之間事件數只動 12%（133 → 149）、3.0 落在平坦區（見 ADR-016 Decision 3） |
 
-`[input]` 由共用 lib `vfa_config` 提供、四包同一份定義，故本包也接受 `camera_ids`
+`[input]` 由共用 lib `vfa_config` 提供、五包同一份定義，故本包也接受 `camera_ids`
 （只有 `video_analyze` 會讀）；`bucket_minutes` 於 issue #79 由 `[zone]` 移到這裡，沿用
 舊位置（含 `ZONE__BUCKET_MINUTES`）會直接報錯並指出新位置與新的環境變數名
 `INPUT__BUCKET_MINUTES`。理由見 [ADR-008](../docs/adr/shared/008-config-section-namespace.md)。

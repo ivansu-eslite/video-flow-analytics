@@ -5,9 +5,9 @@
 
 ## 專案概述
 
-本 repo 是**單一 uv workspace**（repo 根為 workspace root），由四個成員套件組成，
+本 repo 是**單一 uv workspace**（repo 根為 workspace root），由五個成員套件組成，
 對應人流分析的各道處理階段。每個成員各帶自己的 `pyproject.toml`／`config.toml`／
-`src/`／`tests/`，彼此**無跨資料夾 import**，只透過 `outputs/` 下的檔案交接；四包共用
+`src/`／`tests/`，彼此**無跨資料夾 import**，只透過 `outputs/` 下的檔案交接；五包共用
 的程式碼放在 [`libs/`](#共用-lib)，以 `{ workspace = true }` 引用：
 
 | 套件 | 職責 | 運算特性 | 進入點 | 詳細文件 |
@@ -16,6 +16,7 @@
 | [`zone_mapping/`](zone_mapping/README.md) | 把追蹤明細對映到區域幾何，轉成每時段每區域事件統計 | 純 CPU 向量化 | `map_zones_daily` | [README](zone_mapping/README.md) |
 | [`line_counting/`](line_counting/README.md) | 把追蹤明細對映到計數線幾何，轉成每時段每計數線的方向性進出人數 | 純 CPU 向量化 | `count_lines_daily` | [README](line_counting/README.md) |
 | [`flow_report/`](flow_report/README.md) | 跨期間彙總分析，持續寫入單一 Excel 報表供 BI 工具接手 | 純 CPU | `export_report_daily` | [README](flow_report/README.md) |
+| [`head_masking/`](head_masking/README.md) | 用偵測時存下的人頭框，把影片裡的人頭打上馬賽克 | NVIDIA 顯示卡（讀片、畫馬賽克、壓縮） | `mask_daily` | [README](head_masking/README.md) |
 
 `zone_mapping` 與 `line_counting` 的輸入相同，都以落腳點做純 CPU 向量化判定，差別在
 幾何：zone 判「落腳點是否落在多邊形內」（區域佔用），line 判「落腳點是否跨越計數線及其
@@ -23,7 +24,7 @@
 
 本 repo 原為單一套件 `src/video_flow_analytics/`，2026-07 拆成 `video_analyze`／
 `zone_mapping`／`flow_report` 三包（issue #18），同月再收斂成 uv workspace
-（issue #56），其後新增 `line_counting`（issue #41）。**各套件的完整實作細節（模組
+（issue #56），其後新增 `line_counting`（issue #41）與 `head_masking`（issue #216）。**各套件的完整實作細節（模組
 結構、多進程 pipeline、fail-loud 處理、演算法、`config.toml` 完整欄位、函式介面）
 以各自 README 為準**；本檔只提供跨套件的總覽與共用的資料格式。
 
@@ -46,13 +47,19 @@ flowchart LR
     N["line_counts.parquet<br/>每時段每計數線進出人數"]
     R["flow_report<br/>跨期彙總與分析"]
     X["report.xlsx<br/>跨日累加的 BI 報表"]
+    H["head_boxes.parquet<br/>每一格的人頭框"]
+    K["head_masking<br/>人頭打馬賽克"]
+    M["masked/…<br/>遮好的影片"]
 
     V --> A --> T --> Z --> C --> R --> X
     T --> L --> N --> R
+    A --> H --> K --> M
+    V --> K
 ```
 
 `zone_mapping` 與 `line_counting` 吃同一份 `tracking_results.parquet`，彼此獨立、可各自
 重跑；`flow_report` 則同時讀兩者的輸出，把區域人流與出入口進出寫進同一份 `report.xlsx`。
+`head_masking` 不讀統計結果，只需要 `head_boxes.parquet` 與原片，可以跟統計那幾段同時跑。
 
 各階段共享三個設計原則：
 
@@ -73,7 +80,7 @@ flowchart LR
   是否冪等，取決於 `on_duplicate_date`（見該套件 README）。
 
 **進入點是函式呼叫，CLI 只是外殼。** 各階段的核心分別是 `analyze_daily`／
-`map_zones_daily`／`count_lines_daily`／`export_report_daily` 四個函式；CLI 只是從各自的
+`map_zones_daily`／`count_lines_daily`／`export_report_daily`／`mask_daily` 五個函式；CLI 只是從各自的
 `config.toml` 組出參數後呼叫它們。兩者分離，未來要換掉觸發方式（例如改由 Airflow 驅動）
 時，只需替換呼叫這些函式的外殼，pipeline 本身不必更動。
 
@@ -84,9 +91,10 @@ flowchart LR
 | 執行環境 | Python `>= 3.12`（`.python-version` 釘 `3.12`） |
 | 套件管理 | [uv](https://docs.astral.sh/uv/)（安裝與執行皆透過 uv；單一 root `uv.lock`） |
 | GPU | `video_analyze` **必要**：正式推論路徑是 TensorRT FP16 引擎（[ADR-011](docs/adr/video_analyze/011-single-inference-backend.md)），引擎綁 GPU 也綁架構（`_sm75` 的引擎只能在 Turing 上跑），沒有 CPU fallback，且引擎要用 `video_analyze/tools/build_engine.py` 在**目標卡上**自行建置；`zone_mapping`／`line_counting`／`flow_report` 為純 CPU |
+| GPU（`head_masking`） | **必要**：讀片、畫馬賽克與壓縮都在 NVIDIA 顯示卡上做，沒有 CPU 版；驅動要 580 版以上 |
 | 系統相依 | FFmpeg / 影像編解碼器（PyAV 解 `mkv` 等格式）；`lap` 為 C 擴充，環境無對應 wheel 時需要編譯工具鏈 |
 
-各套件的執行期依賴與模型權重說明見各自 README；四包的推理堆疊與輸出格式相關套件版本
+各套件的執行期依賴與模型權重說明見各自 README；五包的推理堆疊與輸出格式相關套件版本
 **pin 成彼此一致**，避免版本漂移造成非邏輯性的輸出差異。
 
 ## 安裝與執行
@@ -97,17 +105,18 @@ flowchart LR
 uv sync --all-packages   # 全量同步（含 torch）；部署容器改用 `uv sync --package <pkg>`
                           # 只裝該包依賴子樹，維持 CPU-only 隔離（見「共用 lib」）
 
-uv run --package video_analyze video_analyze   # 偵測 / 追蹤 → tracking_results.parquet
+uv run --package video_analyze video_analyze   # 偵測 / 追蹤 → tracking_results.parquet、head_boxes.parquet
 uv run --package zone_mapping  zone_mapping    # 區域事件統計 → zone_counts.parquet
 uv run --package line_counting line_counting   # 計數線進出人數統計 → line_counts.parquet
 uv run --package flow_report   flow_report     # 報表彙總 → report.xlsx
+uv run --package head_masking  head_masking    # 人頭打馬賽克 → masked/（選用）
 ```
 
 各命令不接受任何旗標，所有參數都讀自各套件根目錄的 `config.toml`。
 
 > **一律在 repo 根目錄執行**：`bucket_dir` 與各套件的輸出根目錄 `outputs/` 皆為 **cwd
 > 相對路徑**，`uv run --package` 不改變 cwd。若改在套件資料夾內執行（`cd zone_mapping
-> && …`），`bucket_dir` 會對到不存在的路徑，`outputs/` 也會裂成四棵互不相通的樹，讓
+> && …`），`bucket_dir` 會對到不存在的路徑，`outputs/` 也會裂成五棵互不相通的樹，讓
 > 階段間的檔案契約失效。各套件自己的 `config.toml` 則由 `find_project_root` 往上找
 > `pyproject.toml` 定位，不受 cwd 影響。
 
@@ -119,7 +128,7 @@ uv run --package flow_report   flow_report     # 報表彙總 → report.xlsx
   一份**，置於各套件根目錄，只含該階段實際讀到的區塊；找不到時會印警告並回退預設值。
   各區塊的完整欄位與約束見各套件 README。
 - **`camera_registry.yaml`** — 描述「資料長什麼樣 ＋ 各攝影機的區域與計數線定義」。
-  **全 repo 只有一份**，放在 `bucket_dir` 根目錄，四包讀同一份實體檔案（格式見下）。
+  **全 repo 只有一份**，放在 `bucket_dir` 根目錄，五包讀同一份實體檔案（格式見下）。
 
 ### `camera_registry.yaml`（資料樣貌 ＋ 區域與計數線定義）
 
@@ -264,32 +273,33 @@ cameras:
 | [016](docs/adr/zone_mapping/016-zone-dwell-threshold.md) | `zone_mapping` | `zone_counts.parquet` 新增停留人次 `dwell_events`，記錄判定基礎為何接在生的 `in_zone` 上（與 `unique_visitors` 同源、與 `entries` 同型）、加一道「該段要真的深入區內」的對照組為何被量測結果否決（X=20 s 只差 3.6%，且被排除的段深入 27–42 px）、容忍窗的有效上界為何就是漏偵測空洞的上界 `track_buffer / fps`（實測 2.133 s；預設 3.0 高於它，理由是 T 在 1.5–5.0 秒之間事件數只動 12%、3.0 落在平坦區），以及取樣間隔的 fail-loud 為何必須用 per-track 而非 camera-wide 的統計量（同格多人會把中位數壓成 0，檢查在最需要它的忙碌攝影機上失效） |
 | [017](docs/adr/flow_report/017-zone-dwell-sheet.md) | `flow_report` | 報表新增「各區域停留人次」分頁承接 `dwell_events`，記錄為何不放寬 `[report].metric`（三種口徑共用同一個中文表頭「人流量」）、為何不加欄到既有分頁（既有 `report.xlsx` 的表頭永遠不會被更新，6 欄的列會靜默 append 到 5 欄表頭底下）、缺 `dwell_events` 欄的舊 parquet 為何整份 fail loud 而不是跳過該頁（0 與缺資料在報表裡長得一樣）、為何不加停留尖峰頁（母體常是個位數），以及報表為何刻意不標門檻秒數 |
 | [018](docs/adr/video_analyze/018-engine-filename-build-identity.md) | `video_analyze` | 引擎產物名改為 `<權重 stem>_sm<SM>_<引擎內容 sha256 前 8 碼>.engine`，記錄 `_sm<SM>` 為何只擋到一半（同權重同卡重建的兩顆引擎檔頭只差一個 `date` 時間戳，附本機三顆 sm75 與兩顆 sm120 引擎的實測 sha256）、為何否決建置時間戳（覆核不了）與建置參數摘要（同參數重建照樣同名）、正式檔名為何要移到驗收通過之後才算（內容 hash 要有檔案才算得出來，暫存名改由 `engine_basename` 直接組），以及載入端為何刻意不驗檔名與內容相符 |
+| [019](docs/adr/shared/019-head-boxes-and-masking.md) | shared | 人頭框另存 `head_boxes.parquet`、由 `head_masking` 遮蔽影片，記錄為何空格也留列、遮法為何寫死、為何只支援 NVIDIA 顯示卡、為何資料不齊就不出片 |
 
 
 **取號規則**：編號是全域流水號，與子目錄無關；新增 ADR 一律取上表的下一號，不在各子目錄
-內自行編號，因此單一子目錄內看到跳號是正常的（`shared/` 是 004、007、008、009）。理由是
+內自行編號，因此單一子目錄內看到跳號是正常的（`shared/` 是 004、007、008、009、019）。理由是
 編號被當成穩定識別碼在用——ADR 之間有修訂關係（007 修訂 005、006 修訂 004、003 修訂
 001），外部 issue 與 PR 也直接引用這組號，各子目錄自行重編會讓這些引用失效。
 
 ## 共用 lib
 
-四包共用的程式碼放在 `libs/`，是 workspace 成員，由四包以 `[tool.uv.sources]` 的
+五包共用的程式碼放在 `libs/`，是 workspace 成員，由五包以 `[tool.uv.sources]` 的
 `{ workspace = true }` 引用：
 
 | lib | 內容 | 誰在用 |
 | --- | --- | --- |
-| [`libs/vfa_registry/`](libs/vfa_registry/README.md) | `camera_registry.yaml` 的 Pydantic 模型與 zone／line 驗證 | 四包 |
-| [`libs/vfa_observability/`](libs/vfa_observability/README.md) | 輸出單行 JSON 的 `StructuredLogger` | 四包 |
-| [`libs/vfa_config/`](libs/vfa_config/README.md) | `[input]` 設定區塊的單一定義與 `config.toml` 定位 | 四包 |
+| [`libs/vfa_registry/`](libs/vfa_registry/README.md) | `camera_registry.yaml` 的 Pydantic 模型與 zone／line 驗證 | 五包 |
+| [`libs/vfa_observability/`](libs/vfa_observability/README.md) | 輸出單行 JSON 的 `StructuredLogger` | 五包 |
+| [`libs/vfa_config/`](libs/vfa_config/README.md) | `[input]` 設定區塊的單一定義與 `config.toml` 定位 | 五包 |
 
 workspace 為單一 `.venv`，`uv sync --package <pkg>` 只裝該包依賴子樹——`flow_report`／
-`zone_mapping`／`line_counting` 不含 torch，維持 CPU-only；`uv sync --all-packages` 才裝
+`zone_mapping`／`line_counting`／`head_masking` 不含 torch；`uv sync --all-packages` 才裝
 含 torch 的完整環境（開發機用）。
 
 ## 開發
 
 各套件與各 lib 各自 lint 與測試
-（`<pkg>` = `video_analyze` / `zone_mapping` / `line_counting` / `flow_report` /
+（`<pkg>` = `video_analyze` / `zone_mapping` / `line_counting` / `flow_report` / `head_masking` /
 `libs/vfa_registry` / `libs/vfa_observability` / `libs/vfa_config`）：
 
 ```bash
@@ -299,7 +309,7 @@ uv run --directory <pkg> pytest         # 執行測試
 
 此處用 `--directory`（切換 cwd 進套件資料夾），pytest 才會解析到該套件的 `tests/`——
 `--package` 不改變 cwd，會讓 pytest 從 repo 根遞迴收集到所有套件的測試而撞名衝突。
-**改動 `libs/` 底下的程式碼時要跑該 lib 自己的測試**——四包的測試不涵蓋 lib 內部
+**改動 `libs/` 底下的程式碼時要跑該 lib 自己的測試**——五包的測試不涵蓋 lib 內部
 （registry 的模型與 zone／line 驗證測試都在 `libs/vfa_registry/tests/`）。
 
 此倉庫另附一份 [CLAUDE.md](CLAUDE.md)，是給 Claude Code 的工作指引，記錄跨套件、不易從
